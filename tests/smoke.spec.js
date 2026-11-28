@@ -365,6 +365,40 @@ describe("Smoke test: core bot features", function () {
     expect(bad.ephemeral).to.equal(true);
   });
 
+  it("/reminder list shows only your pending reminders, soonest first, privately (#63)", async () => {
+    // A second reminder that comes due before the one added above.
+    const earlierDate = `${nextYear}-06-01`;
+    await run("reminder", "add", { type: "task", item_id: 1, date: earlierDate, time: "08:00" });
+
+    const list = await run("reminder", "list", {});
+    expect(list.ephemeral).to.equal(true);
+    const text = textOf(list);
+    expect(text).to.include("Your pending reminders").and.include("task 1: Write report");
+    expect(text).to.include(`Jun 1, ${nextYear} at 8:00 AM PDT`);
+    expect(text.indexOf(`Jun 1, ${nextYear}`)).to.be.lessThan(text.indexOf(`Jun 14, ${nextYear}`));
+
+    // Someone else, or the same person in another server, sees none of them.
+    for (const actor of [stranger, otherServer]) {
+      const empty = await run("reminder", "list", {}, actor);
+      expect(empty.ephemeral).to.equal(true);
+      expect(textOf(empty)).to.include("You have no pending reminders");
+    }
+  });
+
+  it("/reminder list leaves out sent and skipped reminders (#63)", () => {
+    const { pendingRemindersFor } = require("../src/helpers/reminderCommand");
+    const me = "user-1";
+    const reminders = [
+      { id: 1, createdBy: me, guildId: "g", sent: false, remindAt: "2030-03-02T09:00:00-08:00" },
+      { id: 2, createdBy: me, guildId: "g", sent: true, remindAt: "2030-03-01T09:00:00-08:00" },
+      { id: 3, createdBy: me, guildId: "g", sent: true, skipped: true, remindAt: "2030-03-01T09:00:00-08:00" },
+      { id: 4, createdBy: "someone-else", guildId: "g", sent: false, remindAt: "2030-03-01T09:00:00-08:00" },
+      { id: 5, createdBy: me, guildId: "other", sent: false, remindAt: "2030-03-01T09:00:00-08:00" },
+      { id: 6, createdBy: me, guildId: "g", sent: false, remindAt: "2030-03-01T09:00:00-08:00" },
+    ];
+    expect(pendingRemindersFor(reminders, me, "g").map((r) => r.id)).to.deep.equal([6, 1]);
+  });
+
   // ---------- Event delete ----------
 
   it("/event delete removes the event, and a second delete reports it is gone", async () => {
