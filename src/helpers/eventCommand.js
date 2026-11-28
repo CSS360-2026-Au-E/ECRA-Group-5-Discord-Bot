@@ -8,6 +8,7 @@ import {
   updateCalendarEvent,
 } from "./calendarStore";
 import { canChangeEvent, noPermissionReply } from "./permissions";
+import { skipRemindersFor } from "../reminders/reminderStore";
 
 // /event add title:Team meeting date:2026-10-30 time:15:00 location:Room 204 description:Sprint planning
 // /event edit id:3 time:16:00 location:Library
@@ -183,7 +184,11 @@ async function handleDelete(interaction) {
   }
 
   const removed = deleteCalendarEvent(id);
-  return interaction.reply(`🗑️ **Event deleted:** ${removed.title} (ID ${removed.id})`);
+  // Its reminders must never fire, not even for a later event (issue #41).
+  const cancelled = skipRemindersFor("event", removed.id);
+  const note =
+    cancelled > 0 ? `\n${cancelled} reminder${cancelled === 1 ? "" : "s"} for it cancelled.` : "";
+  return interaction.reply(`🗑️ **Event deleted:** ${removed.title} (ID ${removed.id})${note}`);
 }
 
 // /event list

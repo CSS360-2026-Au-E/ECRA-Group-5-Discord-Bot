@@ -25,6 +25,8 @@ describe("Task store unit tests", function () {
     const dataDir = path.join(tmpDir, "data");
     fs.mkdirSync(dataDir, { recursive: true });
     fs.writeFileSync(path.join(dataDir, "tasks.json"), "[]");
+    // Each test starts with a fresh data folder, so reset the ID counter too (#41).
+    fs.rmSync(path.join(dataDir, "counters.json"), { force: true });
   });
 
   it("returns an empty list when the tasks file does not exist", () => {
