@@ -3,7 +3,7 @@ import * as cal from "./calendar";
 import { getTasks } from "./taskStore";
 import { getCalendarEvents } from "./calendarStore";
 import { DateTime } from "luxon";
-import { addReminder, getReminders } from "../reminders/reminderStore";
+import { addReminder, deleteReminder, getReminders } from "../reminders/reminderStore";
 
 export const reminderCommand = {
   data: new SlashCommandBuilder()
@@ -45,11 +45,24 @@ export const reminderCommand = {
     )
     .addSubcommand((sub) =>
       sub.setName("list").setDescription("Show your pending reminders and their IDs")
+    )
+    .addSubcommand((sub) =>
+      sub
+        .setName("delete")
+        .setDescription("Cancel one of your reminders")
+        .addIntegerOption((o) =>
+          o
+            .setName("id")
+            .setDescription("Reminder ID, shown by /reminder add and /reminder list")
+            .setRequired(true)
+            .setMinValue(1)
+        )
     ),
 
   async execute(interaction) {
     const subcommand = interaction.options.getSubcommand();
     if (subcommand === "list") return handleList(interaction);
+    if (subcommand === "delete") return handleDelete(interaction);
     if (subcommand !== "add") return;
 
     const type = interaction.options.getString("type");
@@ -149,4 +162,23 @@ async function handleList(interaction) {
     content: `⏰ **Your pending reminders**\n${lines.join("\n")}${more}`,
     ephemeral: true,
   });
+}
+
+// /reminder delete
+// Cancels a reminder before it is sent. Only the person who created it can,
+// since reminders are private DMs (issue #64).
+async function handleDelete(interaction) {
+  const id = interaction.options.getInteger("id");
+  const reminder = getReminders().find((r) => r.id === id && r.guildId === interaction.guildId);
+  const privately = (content) => interaction.reply({ content, ephemeral: true });
+
+  if (!reminder) return privately(`I couldn't find reminder ID ${id}.`);
+  if (reminder.createdBy !== interaction.user.id) {
+    return privately("🚫 You can only cancel your own reminders.");
+  }
+  if (reminder.skipped) return privately("That reminder was already cancelled.");
+  if (reminder.sent) return privately("That reminder was already sent.");
+
+  deleteReminder(id);
+  return privately(`🗑️ Reminder cancelled: ${reminder.title} (reminder ID ${id})`);
 }
