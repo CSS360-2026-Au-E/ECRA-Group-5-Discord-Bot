@@ -1,6 +1,6 @@
 import { SlashCommandBuilder, userMention } from "discord.js";
 import * as cal from "./calendar";
-import { addTask, getTaskById, setTaskDone, updateTask } from "./taskStore";
+import { addTask, getTaskById, getTasks, setTaskDone, updateTask } from "./taskStore";
 import { canChangeTask, noPermissionReply } from "./permissions";
 
 // How many people one task can be assigned to.
@@ -11,6 +11,7 @@ const MAX_ASSIGNEES = 5;
 // /task complete id:4
 // /task complete id:4 undo:true
 // /task edit id:4 due:2026-11-06 add_assignee:@Cam
+// /task list
 export const taskCommand = {
   data: new SlashCommandBuilder()
     .setName("task")
@@ -63,6 +64,9 @@ export const taskCommand = {
         .addStringOption((o) => o.setName("time").setDescription("New due time as HH:MM, 24-hour Pacific"))
         .addUserOption((o) => o.setName("add_assignee").setDescription("Someone to add to the task"))
         .addUserOption((o) => o.setName("remove_assignee").setDescription("Someone to take off the task"))
+    )
+    .addSubcommand((sub) =>
+      sub.setName("list").setDescription("Show the tasks assigned to you")
     ),
 
   async execute(interaction) {
@@ -73,6 +77,8 @@ export const taskCommand = {
         return handleComplete(interaction);
       case "edit":
         return handleEdit(interaction);
+      case "list":
+        return handleList(interaction);
     }
   },
 };
@@ -283,4 +289,35 @@ function taskDetails(task) {
     `**Assigned to:** ${task.assigneeIds.map((userId) => userMention(userId)).join(", ")}\n` +
     `**Task ID:** ${task.id}`
   );
+}
+
+// The tasks one user is assigned to in one server (issue #60).
+// Open tasks come first, soonest due first, then finished ones.
+export function tasksAssignedTo(tasks, userId) {
+  const dueAt = (t) => dueDateTime(t.due, t.time).toMillis();
+  return tasks
+    .filter((t) => (t.assigneeIds ?? []).includes(userId))
+    .sort((a, b) => Number(a.done) - Number(b.done) || dueAt(a) - dueAt(b));
+}
+
+// /task list
+// Only the person who ran it sees the reply, since it is their own list.
+async function handleList(interaction) {
+  const mine = tasksAssignedTo(getTasks(interaction.guildId), interaction.user.id);
+  if (mine.length === 0) {
+    return interaction.reply({
+      content: "📭 You have no tasks assigned to you.",
+      ephemeral: true,
+    });
+  }
+
+  const lines = mine.slice(0, 15).map((t) => {
+    const due = dueDateTime(t.due, t.time).toFormat("ccc, LLL d 'at' h:mm a");
+    return `${t.done ? "✅" : "⬜"} **ID ${t.id}** · due ${due} · ${t.title}`;
+  });
+  const more = mine.length > 15 ? `\n…and ${mine.length - 15} more` : "";
+  return interaction.reply({
+    content: `📋 **Tasks assigned to you**\n${lines.join("\n")}${more}`,
+    ephemeral: true,
+  });
 }
