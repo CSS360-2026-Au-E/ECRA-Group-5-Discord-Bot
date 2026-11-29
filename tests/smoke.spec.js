@@ -727,4 +727,67 @@ describe("Smoke test: core bot features", function () {
     const del = textOf(await run("event", "delete", { id }));
     expect(del).to.include("Event deleted");
   });
+
+  // ---------- RSVPs with reactions ----------
+
+  it("/event add reacts ✅ 🤔 ❌ and reactions save, change, and remove RSVPs", async () => {
+    const reactionAdd = require("../src/events/messageReactionAdd").default;
+    const reactionRemove = require("../src/events/messageReactionRemove").default;
+
+    // A fake "Event added!" message that records the bot's reactions
+    const removed = [];
+    const message = {
+      id: "msg-1", channelId: "chan-1", partial: false, reacted: [],
+      async react(emoji) { message.reacted.push(emoji); },
+      reactions: {
+        cache: new Map(["✅", "🤔", "❌"].map((e) => [e, { users: { remove: async (id) => removed.push([e, id]) } }])),
+      },
+    };
+    const interaction = fakeInteraction("event", "add", { title: "Game night", date: futureDate, time: "19:00" });
+    interaction.fetchReply = async () => message;
+    await handleInteraction(interaction);
+
+    expect(textOf(interaction.replies[0])).to.include("React to RSVP");
+    expect(message.reacted).to.deep.equal(["✅", "🤔", "❌"]);
+    const id = readJson("events.json").find((e) => e.title === "Game night").id;
+    expect(readJson("events.json").find((e) => e.id === id)).to.include({ messageId: "msg-1" });
+
+    const react = (handler, emoji, user) => handler.execute({ emoji: { name: emoji }, message }, user);
+    const alex = { id: "200000000000000001", bot: false };
+    const sam = { id: "200000000000000002", bot: false };
+    const rsvps = () => readJson("events.json").find((e) => e.id === id).rsvps ?? {};
+
+    await react(reactionAdd, "✅", alex);
+    await react(reactionAdd, "🤔", sam);
+    await react(reactionAdd, "✅", { id: "bot", bot: true }); // the bot's own reaction doesn't count
+    await react(reactionAdd, "🎉", sam); // not an RSVP emoji
+    expect(rsvps()).to.deep.equal({ [alex.id]: "going", [sam.id]: "maybe" });
+
+    // Alex switches to ❌: the bot takes off Alex's ✅ and 🤔, and the answer changes
+    await react(reactionAdd, "❌", alex);
+    expect(removed).to.deep.include(["✅", alex.id]);
+    await react(reactionRemove, "✅", alex); // Discord reports the ✅ the bot just removed
+    expect(rsvps()[alex.id]).to.equal("no");
+
+    // /event who lists people without pinging them
+    const who = await run("event", "who", { id });
+    expect(who.content).to.include(`🤔 Maybe (1):** <@${sam.id}>`).and.include(`Can't make it (1):** <@${alex.id}>`);
+    expect(who.content).to.include("✅ Going (0):** nobody yet");
+    expect(who.allowedMentions).to.deep.equal({ parse: [] });
+
+    // Taking a reaction off removes the RSVP
+    await react(reactionRemove, "🤔", sam);
+    expect(rsvps()).to.deep.equal({ [alex.id]: "no" });
+
+    await run("event", "delete", { id });
+  });
+
+  it("/event who explains when an event has no RSVP message", async () => {
+    await run("event", "add", { title: "Old style", date: futureDate, time: "08:00" });
+    const id = readJson("events.json").find((e) => e.title === "Old style").id;
+    const who = await run("event", "who", { id });
+    expect(who.content).to.include("nobody yet").and.include("no message to react to");
+    expect(textOf(await run("event", "who", { id: 9999 }))).to.include("no event with ID 9999");
+    await run("event", "delete", { id });
+  });
 });
