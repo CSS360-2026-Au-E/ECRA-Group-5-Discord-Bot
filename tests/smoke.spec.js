@@ -424,6 +424,30 @@ describe("Smoke test: core bot features", function () {
     expect(readJson("reminders.json")[0]).to.include({ type: "task", itemId: 1, sent: false });
   });
 
+  it("/event, /task and /reminder reject a time skipped when clocks spring forward", async () => {
+    const event = textOf(await run("event", "add", { title: "Ghost", date: "2030-03-10", time: "02:30" }));
+    expect(event).to.include("doesn't exist");
+    const task = textOf(await run("task", "add", { title: "Ghost", due: "2030-03-10", time: "02:15", assignee }));
+    expect(task).to.include("doesn't exist");
+    const reminder = textOf(
+      await run("reminder", "add", { type: "task", item_id: 1, date: "2030-03-10", time: "02:00" })
+    );
+    expect(reminder).to.include("doesn't exist");
+
+    // An hour later is fine, and shows PDT
+    const ok = textOf(
+      await run("reminder", "add", { type: "task", item_id: 1, date: "2030-03-10", time: "03:00" })
+    );
+    expect(ok).to.include("Mar 10, 2030 at 3:00 AM PDT");
+  });
+
+  it("/day shows 25 hours when clocks fall back", async () => {
+    const reply = textOf(await run("day", null, { date: "2030-11-03" }));
+    expect(reply).to.include("clocks fall back");
+    expect(reply).to.include("1 AM PDT").and.include("1 AM PST");
+    expect(reply.split("\n").filter((line) => line.includes("|"))).to.have.lengthOf(25);
+  });
+
   it("/reminder add shows PST for a winter date and PDT for a summer date (#42)", async () => {
     const winter = textOf(
       await run("reminder", "add", { type: "task", item_id: 1, date: `${nextYear}-01-15`, time: "09:00" })
@@ -626,5 +650,14 @@ describe("Smoke test: core bot features", function () {
     expect(sent).to.have.lengthOf(1);
     expect(sent[0].content).to.include(`<@${member.id}>`);
     expect(sent[0].embeds).to.have.lengthOf(1);
+  });
+
+  it("/event edit rejects moving an event onto a skipped time", async () => {
+    await run("event", "add", { title: "Early run", date: "2030-03-09", time: "02:30" });
+    const id = readJson("events.json").find((e) => e.title === "Early run").id;
+    const reply = textOf(await run("event", "edit", { id, date: "2030-03-10" }));
+    expect(reply).to.include("doesn't exist");
+    expect(readJson("events.json").find((e) => e.id === id).date).to.equal("2030-03-09");
+    await run("event", "delete", { id }); // leave the event list as later tests expect
   });
 });

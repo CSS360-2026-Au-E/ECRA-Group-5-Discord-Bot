@@ -105,8 +105,13 @@ export const reminderCommand = {
       });
     }
 
-    const [hour, minute] = time.split(":").map(Number);
-    const remindAt = cal.toDate(date).set({ hour, minute });
+    // Times skipped when clocks spring forward don't exist (daylight saving)
+    const skipped = cal.skippedTimeError(date, time);
+    if (skipped) {
+      return interaction.reply({ content: skipped, ephemeral: true });
+    }
+
+    const remindAt = cal.atTime(date, time);
 
     if (remindAt <= cal.now()) {
       return interaction.reply({

@@ -43,10 +43,7 @@ export function startReminderScheduler(client) {
           const user = await client.users.fetch(reminder.createdBy);
 
           const itemDate = reminder.type === "task" ? item.due : item.date;
-          const itemDateTime = cal.toDate(itemDate).set({
-            hour: Number(item.time.split(":")[0]),
-            minute: Number(item.time.split(":")[1]),
-          });
+          const itemDateTime = cal.atTime(itemDate, item.time);
 
           await user.send(
             `⏰ **Reminder: ${item.title}**\n` +

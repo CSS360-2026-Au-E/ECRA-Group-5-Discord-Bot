@@ -42,6 +42,59 @@ describe("Calendar unit tests", function () {
     expect(() => cal.toDateTime("not-a-date", 3)).to.throw("not a valid date");
   });
 
+  // Daylight saving in 2026: clocks spring forward Sun Mar 8 (2 AM -> 3 AM)
+  // and fall back Sun Nov 1 (2 AM -> 1 AM).
+
+  it("getHours gives 23 hours when clocks spring forward, with no 2 AM", () => {
+    const slots = cal.getHours("2026-03-08");
+    expect(slots).to.have.lengthOf(23);
+    expect(slots.map((s) => s.hour)).to.not.include(2);
+    // every slot really starts one hour after the last
+    slots.slice(1).forEach((s, i) => expect(s.start.diff(slots[i].start, "hours").hours).to.equal(1));
+  });
+
+  it("getHours gives 25 hours when clocks fall back, with 1 AM PDT and 1 AM PST", () => {
+    const slots = cal.getHours("2026-11-01");
+    expect(slots).to.have.lengthOf(25);
+    expect(slots.filter((s) => s.hour === 1).map((s) => s.label)).to.deep.equal(["1 AM PDT", "1 AM PST"]);
+    expect(cal.getHours("2026-11-05")).to.have.lengthOf(24); // normal day unchanged
+  });
+
+  it("toDateTime and skippedTimeError reject the hour skipped by spring forward", () => {
+    expect(() => cal.toDateTime("2026-03-08", 2)).to.throw("doesn't exist");
+    expect(cal.skippedTimeError("2026-03-08", "02:30")).to.include("spring forward");
+    expect(cal.skippedTimeError("2026-03-08", "01:59")).to.equal(null);
+    expect(cal.skippedTimeError("2026-03-08", "03:00")).to.equal(null);
+    expect(cal.skippedTimeError("2026-11-01", "01:30")).to.equal(null); // happens twice, still valid
+    expect(cal.skippedTimeError("2026-03-09", "02:30")).to.equal(null);
+  });
+
+  it("atTime picks the right offset on both sides of a daylight saving change", () => {
+    expect(cal.formatTime(cal.atTime("2026-03-08", "01:30"))).to.equal("Sun, Mar 8, 2026 at 1:30 AM PST");
+    expect(cal.formatTime(cal.atTime("2026-03-08", "03:30"))).to.equal("Sun, Mar 8, 2026 at 3:30 AM PDT");
+    expect(cal.formatTime(cal.atTime("2026-11-01", "01:30"))).to.equal("Sun, Nov 1, 2026 at 1:30 AM PDT");
+    expect(cal.formatTime(cal.atTime("2026-11-01", "02:30"))).to.equal("Sun, Nov 1, 2026 at 2:30 AM PST");
+  });
+
+  it("dayToText labels daylight saving days and puts events in the right row", () => {
+    const events = [
+      { id: 1, date: "2026-11-01", time: "01:30", title: "Night shift" },
+      { id: 2, date: "2026-03-08", time: "02:30", title: "Old event" },
+    ];
+    const fall = cal.dayToText("2026-11-01", 0, 3, events);
+    expect(fall).to.include("PDT → PST, clocks fall back");
+    expect(fall).to.match(/1 AM PDT \| 01:30 Night shift/);
+    expect(fall).to.match(/1 AM PST \|\n/); // event shown once, not in both 1 AMs
+
+    const spring = cal.dayToText("2026-03-08", 0, 3, events);
+    expect(spring).to.include("PST → PDT, clocks spring forward");
+    // an event saved at a skipped time (before this fix) still shows up
+    expect(spring).to.match(/2 AM \| 02:30 Old event .*skipped/);
+
+    expect(cal.dayToText("2026-11-05")).to.include("(PST)");
+    expect(cal.dstChange("2026-11-05")).to.equal(null);
+  });
+
   it("hourLabel turns 0-23 into 12-hour labels", () => {
     expect(cal.hourLabel(0)).to.equal("12 AM");
     expect(cal.hourLabel(9)).to.equal("9 AM");

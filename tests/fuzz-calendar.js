@@ -143,36 +143,47 @@ const properties = [
       ),
   },
   {
-    name: "toDateTime(date, hour) gives back the hour that was asked for",
+    name: "toDateTime(date, hour) gives back the hour asked for, or refuses an hour skipped by daylight saving",
     // Many runs, so the fuzzer gets a fair chance at the rare days where
     // Pacific time jumps an hour (daylight saving).
     run: () =>
       fc.check(
-        fc.property(realDate, hour, (date, h) => cal.toDateTime(date, h).hour === h),
+        fc.property(realDate, hour, (date, h) => {
+          const skipped = cal.skippedTimeError(date, `${String(h).padStart(2, "0")}:00`);
+          if (skipped) {
+            // Only 2 AM on a spring-forward day may be refused, and it must throw
+            if (h !== 2 || cal.dstChange(date)?.type !== "spring") return false;
+            try { cal.toDateTime(date, h); return false; } catch { return true; }
+          }
+          return cal.toDateTime(date, h).hour === h;
+        }),
         { numRuns: 50000 }
       ),
   },
   {
-    name: "getHours gives 24 slots, each starting one hour after the last",
+    name: "getHours gives 24 slots (23/25 on daylight saving days), each starting one hour after the last",
     run: () =>
       fc.check(
         fc.property(realDate, (date) => {
           const slots = cal.getHours(date);
-          if (slots.length !== 24) return false;
+          const change = cal.dstChange(date)?.type;
+          const expected = change === "spring" ? 23 : change === "fall" ? 25 : 24;
+          if (slots.length !== expected) return false;
           return slots.every((s, i) => i === 0 || s.start.diff(slots[i - 1].start, "hours").hours === 1);
         }),
         { numRuns: 6000 }
       ),
   },
   {
-    name: "dayToText shows exactly the hours from..to for any valid range",
+    name: "dayToText shows every hour from..to (plus the repeated 1 AM when clocks fall back)",
     run: () =>
       fc.check(
         fc.property(realDate, hour, hour, (date, a, b) => {
           const [from, to] = a <= b ? [a, b] : [b, a];
           const text = cal.dayToText(date, from, to);
           const rows = text.split("\n").filter((line) => line.includes("|"));
-          return rows.length === to - from + 1;
+          const repeated = cal.dstChange(date)?.type === "fall" && from <= 1 && to >= 1 ? 1 : 0;
+          return rows.length === to - from + 1 + repeated;
         }),
         { numRuns: 2000 }
       ),
