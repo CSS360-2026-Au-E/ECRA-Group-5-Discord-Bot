@@ -5,6 +5,7 @@
 // Requires Luxon: npm install luxon
 
 import { DateTime } from "luxon";
+import { priorityLabel } from "./priority";
 
 // "America/Los_Angeles" switches between PST (winter) and PDT (summer)
 // automatically, so times stay correct all year.
@@ -99,7 +100,7 @@ export function dayToText(dateStr, fromHour = 0, toHour = 23, events = [], tasks
           (e) => `${e.time} ${e.title} (Event ${e.id})`
         ),
         ...tasksInHour(tasks, dateStr, slot.hour).map(
-          (t) => `${t.time} ${t.done ? "✅" : "📝"} Task: ${t.title} (Task ${t.id})`
+          (t) => `${t.time} ${t.done ? "✅" : "📝"} Task: ${t.title} (Task ${t.id}) [${priorityLabel(t)}]`
         ),
       ].join("; ");
       return `${slot.label.padStart(5)} |${here ? " " + here : ""}${mark}`;

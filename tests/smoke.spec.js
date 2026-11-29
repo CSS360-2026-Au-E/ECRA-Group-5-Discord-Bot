@@ -223,6 +223,22 @@ describe("Smoke test: core bot features", function () {
     expect(readJson("tasks.json")[0]).to.include({ id: 1, done: false });
   });
 
+  it("/task add defaults to Medium priority, and saves a chosen priority", async () => {
+    expect(readJson("tasks.json")[0]).to.include({ priority: "medium" });
+
+    const reply = textOf(
+      await run("task", "add", { title: "Fix bug", due: futureDate, time: "12:00", assignee, priority: "high" })
+    );
+    expect(reply).to.include("**Priority:** 🔴 High");
+    expect(readJson("tasks.json")[1]).to.include({ title: "Fix bug", priority: "high" });
+  });
+
+  it("/task edit changes the priority", async () => {
+    const reply = textOf(await run("task", "edit", { id: 2, priority: "low" }));
+    expect(reply).to.include("Changed: priority").and.include("🟢 Low");
+    expect(readJson("tasks.json")[1]).to.include({ priority: "low" });
+  });
+
   it("/task edit adds an assignee", async () => {
     const reply = textOf(await run("task", "edit", { id: 1, add_assignee: assignee2 }));
     expect(reply).to.include("Task updated");
