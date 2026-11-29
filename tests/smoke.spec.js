@@ -362,6 +362,26 @@ describe("Smoke test: core bot features", function () {
     expect(tasksAssignedTo(tasks, me).map((t) => t.id)).to.deep.equal([5, 4, 1, 2]);
   });
 
+  it("/task list sorts open tasks by priority, then by due date (#60)", () => {
+    const { tasksAssignedTo } = require("../src/helpers/taskCommand");
+    const me = "user-1";
+    const tasks = [
+      { id: 1, assigneeIds: [me], due: "2030-03-01", time: "09:00", priority: "low", done: false },
+      { id: 2, assigneeIds: [me], due: "2030-03-09", time: "09:00", priority: "high", done: false },
+      { id: 3, assigneeIds: [me], due: "2030-03-03", time: "09:00", done: false }, // no priority = medium
+      { id: 4, assigneeIds: [me], due: "2030-03-02", time: "09:00", priority: "medium", done: false },
+      { id: 5, assigneeIds: [me], due: "2030-03-01", time: "08:00", priority: "high", done: true },
+      { id: 6, assigneeIds: [me], due: "2030-03-05", time: "09:00", priority: "high", done: false },
+    ];
+    // High (6, 2 by due date), then medium (4, 3), then low (1), then the done task.
+    expect(tasksAssignedTo(tasks, me).map((t) => t.id)).to.deep.equal([6, 2, 4, 3, 1, 5]);
+  });
+
+  it("/task list shows each task's priority (#60)", async () => {
+    const mine = await run("task", "list", {}, asAssignee);
+    expect(textOf(mine)).to.match(/\*\*ID 1\*\* · 🟡 Medium · due /);
+  });
+
   it("notifies the user when saved task data is corrupted without overwriting it", async () => {
     const tasksFile = path.join(tmpDir, "data", "tasks.json");
     const originalData = fs.readFileSync(tasksFile, "utf8");

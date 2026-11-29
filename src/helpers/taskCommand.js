@@ -2,7 +2,7 @@ import { SlashCommandBuilder, userMention } from "discord.js";
 import * as cal from "./calendar";
 import { addTask, getTaskById, getTasks, setTaskDone, updateTask } from "./taskStore";
 import { canChangeTask, noPermissionReply } from "./permissions";
-import { PRIORITY_CHOICES, priorityLabel } from "./priority";
+import { PRIORITY_CHOICES, priorityLabel, priorityRank } from "./priority";
 
 // How many people one task can be assigned to.
 const MAX_ASSIGNEES = 5;
@@ -307,12 +307,18 @@ function taskDetails(task) {
 }
 
 // The tasks one user is assigned to in one server (issue #60).
-// Open tasks come first, soonest due first, then finished ones.
+// Open tasks come first, then finished ones. Within each group, higher
+// priority comes first, and tasks with the same priority are soonest due first.
 export function tasksAssignedTo(tasks, userId) {
   const dueAt = (t) => dueDateTime(t.due, t.time).toMillis();
   return tasks
     .filter((t) => (t.assigneeIds ?? []).includes(userId))
-    .sort((a, b) => Number(a.done) - Number(b.done) || dueAt(a) - dueAt(b));
+    .sort(
+      (a, b) =>
+        Number(a.done) - Number(b.done) ||
+        priorityRank(a) - priorityRank(b) ||
+        dueAt(a) - dueAt(b)
+    );
 }
 
 // /task list
@@ -328,7 +334,7 @@ async function handleList(interaction) {
 
   const lines = mine.slice(0, 15).map((t) => {
     const due = dueDateTime(t.due, t.time).toFormat("ccc, LLL d 'at' h:mm a");
-    return `${t.done ? "✅" : "⬜"} **ID ${t.id}** · due ${due} · ${t.title}`;
+    return `${t.done ? "✅" : "⬜"} **ID ${t.id}** · ${priorityLabel(t)} · due ${due} · ${t.title}`;
   });
   const more = mine.length > 15 ? `\n…and ${mine.length - 15} more` : "";
   return interaction.reply({
