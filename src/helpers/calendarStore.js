@@ -27,10 +27,11 @@ export function saveCalendarEvents(events) {
 }
 
 // Add one new event and give it a new ID number (never a reused one).
-// location and description are optional and saved as null when left out.
+// location, description, repeat and until are optional and saved as null
+// when left out. See recurrence.js for how repeat and until work.
 // createdBy is the creator's username (for display). createdById is their
 // Discord user ID, which never changes, so permission checks use it.
-export function addCalendarEvent({ guildId, title, date, time, location, description, createdBy, createdById }) {  const events = getCalendarEvents();
+export function addCalendarEvent({ guildId, title, date, time, location, description, repeat, until, createdBy, createdById }) {  const events = getCalendarEvents();
   const newEvent = {
     id: nextId("events", events),
     guildId: guildId ?? null,
@@ -39,6 +40,8 @@ export function addCalendarEvent({ guildId, title, date, time, location, descrip
     time,
     location: location ?? null,
     description: description ?? null,
+    repeat: repeat ?? null,
+    until: until ?? null,
     createdBy,
     createdById: createdById ?? null,
   };

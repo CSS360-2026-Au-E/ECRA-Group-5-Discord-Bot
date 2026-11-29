@@ -9,9 +9,15 @@ import {
 } from "./calendarStore";
 import { canChangeEvent, noPermissionReply } from "./permissions";
 import { skipRemindersFor } from "../reminders/reminderStore";
+import { REPEAT_OPTIONS, nextOccurrence, repeatLabel } from "./recurrence";
+
+// The repeat choices for /event add, and for /event edit (which can also stop repeating)
+const repeatChoices = Object.entries(REPEAT_OPTIONS).map(([value, name]) => ({ name, value }));
 
 // /event add title:Team meeting date:2026-10-30 time:15:00 location:Room 204 description:Sprint planning
+// /event add title:Standup date:2026-12-01 time:09:00 repeat:weekly until:2027-03-15
 // /event edit id:3 time:16:00 location:Library
+// /event edit id:3 repeat:none     -> stop repeating
 // /event delete id:3
 // /event list
 export const eventCommand = {
@@ -37,6 +43,15 @@ export const eventCommand = {
         .addStringOption((o) =>
           o.setName("description").setDescription("More details about the event (optional)")
         )
+        .addStringOption((o) =>
+          o
+            .setName("repeat")
+            .setDescription("Make it a repeating event (optional)")
+            .addChoices(...repeatChoices)
+        )
+        .addStringOption((o) =>
+          o.setName("until").setDescription("Last date it repeats, YYYY-MM-DD (optional, default: forever)")
+        )
     )
     .addSubcommand((sub) =>
       sub
@@ -50,11 +65,20 @@ export const eventCommand = {
         .addStringOption((o) => o.setName("time").setDescription("New time as HH:MM (24-hour, Pacific)"))
         .addStringOption((o) => o.setName("location").setDescription("New location"))
         .addStringOption((o) => o.setName("description").setDescription("New description"))
+        .addStringOption((o) =>
+          o
+            .setName("repeat")
+            .setDescription("New repeat, or Don't repeat to make it a one-time event")
+            .addChoices(...repeatChoices, { name: "Don't repeat", value: "none" })
+        )
+        .addStringOption((o) =>
+          o.setName("until").setDescription('New last date, YYYY-MM-DD, or "none" to repeat forever')
+        )
     )
     .addSubcommand((sub) =>
       sub
         .setName("delete")
-        .setDescription("Delete a past or upcoming event")
+        .setDescription("Delete an event (for a repeating event, every date of it)")
         .addIntegerOption((o) =>
           o.setName("id").setDescription("Event ID, shown when the event was added").setRequired(true)
         )
@@ -84,6 +108,8 @@ async function handleAdd(interaction) {
   const time = cal.normalizeTime(interaction.options.getString("time").trim());
   const location = optionalText(interaction, "location");
   const description = optionalText(interaction, "description");
+  const repeat = interaction.options.getString("repeat") ?? null;
+  const until = optionalText(interaction, "until") ?? null;
 
   // Check the date and time are real
   if (!cal.isValidDate(date)) {
@@ -104,6 +130,12 @@ async function handleAdd(interaction) {
     return interaction.reply({ content: skipped, ephemeral: true });
   }
 
+  // Check the repeat settings make sense
+  const repeatError = checkRepeat(date, repeat, until);
+  if (repeatError) {
+    return interaction.reply({ content: repeatError, ephemeral: true });
+  }
+
   // Save the event
   const saved = addCalendarEvent({
     guildId: interaction.guildId,
@@ -112,6 +144,8 @@ async function handleAdd(interaction) {
     time,
     location,
     description,
+    repeat,
+    until,
     createdBy: interaction.user.username,
     createdById: interaction.user.id,
   });
@@ -167,11 +201,35 @@ async function handleEdit(interaction) {
     }
   }
 
+  // Repeat settings: "none" turns repeating off (repeat) or repeats forever (until)
+  const repeatText = interaction.options.getString("repeat");
+  if (repeatText) changes.repeat = repeatText === "none" ? null : repeatText;
+  const untilText = optionalText(interaction, "until");
+  if (untilText !== undefined) {
+    changes.until = untilText.toLowerCase() === "none" ? null : untilText;
+  }
+  // A one-time event has no "until"
+  if (changes.repeat === null) changes.until = null;
+
+  if (changes.repeat !== undefined || changes.until !== undefined || changes.date !== undefined) {
+    const repeatError = checkRepeat(
+      changes.date ?? event.date,
+      changes.repeat !== undefined ? changes.repeat : event.repeat ?? null,
+      changes.until !== undefined ? changes.until : event.until ?? null
+    );
+    if (repeatError) {
+      return interaction.reply({ content: repeatError, ephemeral: true });
+    }
+  }
+
   // TODO: decide how a user clears location/description (e.g. typing "none").
   changes.location = optionalText(interaction, "location");
   changes.description = optionalText(interaction, "description");
 
-  const changedFields = Object.keys(changes).filter((key) => changes[key] !== undefined);
+  // Turning repeat off also clears until, but only list what the user asked to change
+  const changedFields = Object.keys(changes).filter(
+    (key) => changes[key] !== undefined && !(key === "until" && untilText === undefined)
+  );
   if (changedFields.length === 0) {
     return interaction.reply({
       content: "Nothing to change. Fill in at least one option besides the ID.",
@@ -201,19 +259,27 @@ async function handleDelete(interaction) {
   const cancelled = skipRemindersFor("event", removed.id);
   const note =
     cancelled > 0 ? `\n${cancelled} reminder${cancelled === 1 ? "" : "s"} for it cancelled.` : "";
-  return interaction.reply(`🗑️ **Event deleted:** ${removed.title} (ID ${removed.id})${note}`);
+  const series = removed.repeat ? " (every date of this repeating event)" : "";
+  return interaction.reply(`🗑️ **Event deleted:** ${removed.title} (ID ${removed.id})${series}${note}`);
 }
 
 // /event list
 // Shows up to 15 upcoming events, soonest first, so nobody has to remember IDs.
 async function handleList(interaction) {
-  const upcoming = cal.upcomingEvents(getCalendarEvents(interaction.guildId));
+  // A repeating event is listed once, at the next date it happens.
+  const todayStr = cal.today();
+  const upcoming = cal.upcomingEvents(
+    getCalendarEvents(interaction.guildId)
+      .map((e) => ({ ...e, date: nextOccurrence(e, todayStr) }))
+      .filter((e) => e.date !== null)
+  );
   if (upcoming.length === 0) {
     return interaction.reply("📭 No upcoming events. Add one with /event add.");
   }
   const lines = upcoming.slice(0, 15).map((e) => {
     const day = cal.toDate(e.date).toFormat("ccc, LLL d");
-    return `**ID ${e.id}** · ${day} at ${e.time} · ${e.title}`;
+    const repeats = e.repeat ? ` · 🔁 ${repeatLabel(e)}` : "";
+    return `**ID ${e.id}** · ${day} at ${e.time} · ${e.title}${repeats}`;
   });
   const more = upcoming.length > 15 ? `\n…and ${upcoming.length - 15} more` : "";
   return interaction.reply(`📅 **Upcoming events**\n${lines.join("\n")}${more}`);
@@ -232,8 +298,28 @@ function eventDetails(event) {
     `**Date:** ${event.date}`,
     `**Time:** ${event.time}`,
   ];
+  if (event.repeat) lines.push(`**Repeats:** ${repeatLabel(event)}`);
   if (event.location) lines.push(`**Location:** ${event.location}`);
   if (event.description) lines.push(`**Description:** ${event.description}`);
   lines.push(`**Event ID:** ${event.id}`);
   return lines.join("\n");
+}
+
+// A message saying what's wrong with the repeat settings, or null if they're fine.
+// repeat and until are null when not set.
+function checkRepeat(date, repeat, until) {
+  if (repeat && !REPEAT_OPTIONS[repeat]) {
+    return `"${repeat}" is not a repeat option.`;
+  }
+  if (until === null) return null;
+  if (!repeat) {
+    return "Pick how often it repeats (repeat option) to use an until date.";
+  }
+  if (!cal.isValidDate(until)) {
+    return `"${until}" is not a valid until date. Use YYYY-MM-DD, e.g. 2027-03-15.`;
+  }
+  if (until < date) {
+    return `The until date (${until}) can't be before the event's first date (${date}).`;
+  }
+  return null;
 }

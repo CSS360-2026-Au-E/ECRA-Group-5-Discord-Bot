@@ -660,4 +660,71 @@ describe("Smoke test: core bot features", function () {
     expect(readJson("events.json").find((e) => e.id === id).date).to.equal("2030-03-09");
     await run("event", "delete", { id }); // leave the event list as later tests expect
   });
+
+  // ---------- Repeating events ----------
+  // (at the end so the event IDs earlier tests expect don't change)
+
+  it("/event add with repeat shows the event on every matching day", async () => {
+    // Mondays in January 2030: 7, 14, 21, 28
+    const reply = textOf(
+      await run("event", "add", {
+        title: "Weekly sync", date: "2030-01-07", time: "10:00", repeat: "weekly", until: "2030-01-21",
+      })
+    );
+    expect(reply).to.include("Event added").and.include("Repeats:** Every week until 2030-01-21");
+    const saved = readJson("events.json").find((e) => e.title === "Weekly sync");
+    expect(saved).to.include({ repeat: "weekly", until: "2030-01-21" });
+
+    expect(textOf(await run("day", null, { date: "2030-01-14" }))).to.include("Weekly sync");
+    expect(textOf(await run("day", null, { date: "2030-01-15" }))).to.not.include("Weekly sync");
+    expect(textOf(await run("day", null, { date: "2030-01-28" }))).to.not.include("Weekly sync"); // after until
+
+    // Month view marks Jan 7, 14 and 21 with •
+    const month = textOf(await run("calendar", null, { month: 1, year: 2030 }));
+    expect(month).to.include("  7•").and.include(" 14•").and.include(" 21•");
+    expect(month).to.not.include(" 28•");
+
+    const list = textOf(await run("event", "list"));
+    expect(list).to.include("Weekly sync · 🔁 Every week until 2030-01-21");
+  });
+
+  it("/event add with repeat yearly shows a birthday every year", async () => {
+    const reply = textOf(
+      await run("event", "add", { title: "Sam's birthday", date: "2030-05-20", time: "00:00", repeat: "yearly" })
+    );
+    expect(reply).to.include("Repeats:** Every year");
+    expect(textOf(await run("calendar", null, { month: 5, year: 2035 }))).to.include(" 20•");
+    expect(textOf(await run("day", null, { date: "2031-05-20" }))).to.include("Sam's birthday");
+    const id = readJson("events.json").find((e) => e.title === "Sam's birthday").id;
+    await run("event", "delete", { id });
+  });
+
+  it("/event add rejects bad repeat settings", async () => {
+    const before = textOf(
+      await run("event", "add", { title: "X", date: "2030-02-10", time: "10:00", repeat: "daily", until: "2030-02-01" })
+    );
+    expect(before).to.include("can't be before");
+    const noRepeat = textOf(await run("event", "add", { title: "X", date: "2030-02-10", time: "10:00", until: "2030-03-01" }));
+    expect(noRepeat).to.include("Pick how often it repeats");
+    const badDate = textOf(
+      await run("event", "add", { title: "X", date: "2030-02-10", time: "10:00", repeat: "daily", until: "soon" })
+    );
+    expect(badDate).to.include("not a valid until date");
+    expect(readJson("events.json").filter((e) => e.title === "X")).to.be.empty;
+  });
+
+  it("/event edit can change or stop a repeat, and delete removes the whole series", async () => {
+    const id = readJson("events.json").find((e) => e.title === "Weekly sync").id;
+
+    expect(textOf(await run("event", "edit", { id, until: "none" }))).to.include("Repeats:** Every week\n");
+    expect(readJson("events.json").find((e) => e.id === id).until).to.equal(null);
+
+    await run("event", "edit", { id, repeat: "monthly", until: "2030-06-30" });
+    const stop = textOf(await run("event", "edit", { id, repeat: "none" }));
+    expect(stop).to.include("Changed: repeat").and.not.include("Repeats:");
+    expect(readJson("events.json").find((e) => e.id === id)).to.include({ repeat: null, until: null });
+
+    const del = textOf(await run("event", "delete", { id }));
+    expect(del).to.include("Event deleted");
+  });
 });

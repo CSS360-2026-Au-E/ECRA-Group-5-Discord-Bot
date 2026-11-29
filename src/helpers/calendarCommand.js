@@ -1,6 +1,7 @@
 import { SlashCommandBuilder } from "discord.js";
 import * as cal from "./calendar";
 import { getCalendarEvents } from "./calendarStore";
+import { expandEvents } from "./recurrence";
 
 // /calendar            -> shows this month
 // /calendar month:12   -> shows December of this year
@@ -29,6 +30,10 @@ export const calendarCommand = {
     const month = interaction.options.getInteger("month") ?? current.month;
     const year = interaction.options.getInteger("year") ?? current.year;
 
-    await interaction.reply(cal.monthToText(year, month, getCalendarEvents(interaction.guildId)));
+    // Repeating events become one copy for each date they happen this month
+    const first = `${year}-${String(month).padStart(2, "0")}-01`;
+    const last = cal.toDate(first).endOf("month").toISODate();
+    const events = expandEvents(getCalendarEvents(interaction.guildId), first, last);
+    await interaction.reply(cal.monthToText(year, month, events));
   },
 };
