@@ -26,6 +26,16 @@ describe("events on the calendar", () => {
     expect(text).to.not.include("Old task");
   });
 
+  it("/day shows each task's priority, with Medium for tasks that have none", () => {
+    const tasks = [
+      { id: 7, title: "Write report", due: "2030-03-05", time: "17:00", done: false },
+      { id: 9, title: "Fix bug", due: "2030-03-05", time: "09:00", done: false, priority: "high" },
+    ];
+    const text = cal.dayToText("2030-03-05", 0, 23, [], tasks);
+    expect(text).to.include("Write report (Task 7) [🟡 Medium]");
+    expect(text).to.include("Fix bug (Task 9) [🔴 High]");
+  });
+
   it("/day still shows empty hours when there are no events", () => {
     const text = cal.dayToText("2030-03-05", 8, 10);
     expect(text.split("\n").filter((l) => l.includes("|"))).to.have.length(3);
