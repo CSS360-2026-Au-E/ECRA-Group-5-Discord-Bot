@@ -3,6 +3,8 @@ import { getReminders, saveReminders } from "./reminderStore";
 import { getTasks } from "../helpers/taskStore";
 import { getCalendarEvents } from "../helpers/calendarStore";
 import * as cal from "../helpers/calendar";
+import { nextOccurrence } from "../helpers/recurrence";
+import { DateTime } from "luxon";
 
 let intervalId;
 let checking = false;
@@ -29,7 +31,7 @@ export function startReminderScheduler(client) {
         }
 
         const items = reminder.type === "task" ? tasks : events;
-        const item = items.find((entry) => entry.id === reminder.itemId);
+        let item = items.find((entry) => entry.id === reminder.itemId);
 
         // Skip reminders for deleted items or completed tasks.
         if (!item || (reminder.type === "task" && item.done)) {
@@ -37,6 +39,12 @@ export function startReminderScheduler(client) {
           reminder.skipped = true;
           saveReminders(reminders);
           continue;
+        }
+
+        // For a repeating event, show the date it happens on or after the reminder
+        if (reminder.type === "event" && item.repeat) {
+          const reminderDate = DateTime.fromISO(reminder.remindAt).setZone(cal.ZONE).toISODate();
+          item = { ...item, date: nextOccurrence(item, reminderDate) ?? item.date };
         }
 
         try {

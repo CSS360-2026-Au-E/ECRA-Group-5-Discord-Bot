@@ -2,6 +2,7 @@ import { SlashCommandBuilder } from "discord.js";
 import * as cal from "./calendar";
 import { getCalendarEvents } from "./calendarStore";
 import { getTasks } from "./taskStore";
+import { expandEvents } from "./recurrence";
 
 // /day                         -> today's hours
 // /day date:2026-11-05         -> that day's hours
@@ -33,6 +34,8 @@ export const dayCommand = {
     const from = interaction.options.getInteger("from") ?? 0;
     const to = interaction.options.getInteger("to") ?? 23;
 
-    await interaction.reply(cal.dayToText(date, from, to, getCalendarEvents(interaction.guildId), getTasks(interaction.guildId)));
+    // Repeating events become one copy for this date
+    const events = expandEvents(getCalendarEvents(interaction.guildId), date, date);
+    await interaction.reply(cal.dayToText(date, from, to, events, getTasks(interaction.guildId)));
   },
 };
