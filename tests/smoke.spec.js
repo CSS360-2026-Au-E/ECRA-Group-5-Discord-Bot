@@ -405,6 +405,46 @@ describe("Smoke test: core bot features", function () {
     expect(again.ephemeral).to.equal(true);
   });
 
+  it("never reuses the ID of a deleted event (#41)", async () => {
+    const add = async (title) => {
+      await run("event", "add", { title, date: futureDate, time: "10:00" });
+      return readJson("events.json").find((e) => e.title === title).id;
+    };
+
+    // Event 1 was deleted above, so a new event must not get ID 1 again.
+    const first = await add("ID test A");
+    const second = await add("ID test B");
+    expect(first).to.equal(2);
+    expect(second).to.equal(3);
+
+    // Delete the newest event, then add another: it gets a new ID, not 3.
+    await run("event", "delete", { id: second });
+    expect(await add("ID test C")).to.equal(4);
+  });
+
+  it("cancels an event's pending reminders when the event is deleted (#41)", async () => {
+    const eventId = readJson("events.json").find((e) => e.title === "ID test C").id;
+    await run("reminder", "add", { type: "event", item_id: eventId, date: reminderDate, time: "09:00" });
+
+    const reply = textOf(await run("event", "delete", { id: eventId }));
+    expect(reply).to.include("Event deleted").and.include("1 reminder for it cancelled");
+
+    const reminder = readJson("reminders.json").find((r) => r.type === "event" && r.itemId === eventId);
+    expect(reminder).to.include({ sent: true, skipped: true });
+
+    // A new event never takes over the cancelled reminder.
+    await run("event", "add", { title: "ID test D", date: futureDate, time: "10:00" });
+    expect(readJson("events.json").find((e) => e.title === "ID test D").id).to.not.equal(eventId);
+  });
+
+  it("gives tasks and reminders new IDs from a counter that only goes up (#41)", () => {
+    const counters = readJson("counters.json");
+    const highest = (file) => Math.max(...readJson(file).map((item) => item.id));
+    expect(counters.events).to.equal(highest("events.json"));
+    expect(counters.tasks).to.equal(highest("tasks.json"));
+    expect(counters.reminders).to.equal(highest("reminders.json"));
+  });
+
   // ---------- Bot startup + reminder delivery ----------
 
   it("on ready: registers commands with each server and DMs any reminder that is due", async () => {
