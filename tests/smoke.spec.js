@@ -429,6 +429,61 @@ describe("Smoke test: core bot features", function () {
     expect(pendingRemindersFor(reminders, me, "g").map((r) => r.id)).to.deep.equal([6, 1]);
   });
 
+  it("/reminder delete refuses other people, other servers and unknown IDs (#64)", async () => {
+    const before = readJson("reminders.json");
+    const mine = before[0];
+
+    const notMine = await run("reminder", "delete", { id: mine.id }, stranger);
+    expect(notMine.ephemeral).to.equal(true);
+    expect(textOf(notMine)).to.include("You can only cancel your own reminders");
+
+    const elsewhere = await run("reminder", "delete", { id: mine.id }, otherServer);
+    expect(elsewhere.ephemeral).to.equal(true);
+    expect(textOf(elsewhere)).to.include(`I couldn't find reminder ID ${mine.id}`);
+
+    const unknown = await run("reminder", "delete", { id: 999 });
+    expect(textOf(unknown)).to.include("I couldn't find reminder ID 999");
+
+    expect(readJson("reminders.json")).to.deep.equal(before);
+  });
+
+  it("/reminder delete cancels your own reminder so it is never sent (#64)", async () => {
+    // A reminder that is already due. The scheduler would DM it on startup
+    // (see the "on ready" test below, which expects only its own DM).
+    const due = reminderStore.addReminder({
+      guildId: "guild-1",
+      type: "task",
+      itemId: 1,
+      title: "Write report",
+      remindAt: new Date(Date.now() - 60_000).toISOString(),
+      createdBy: "100000000000000001",
+    });
+
+    const reply = await run("reminder", "delete", { id: due.id });
+    expect(reply.ephemeral).to.equal(true);
+    expect(textOf(reply)).to.include(`Reminder cancelled: Write report (reminder ID ${due.id})`);
+    expect(readJson("reminders.json").map((r) => r.id)).to.not.include(due.id);
+    expect(textOf(await run("reminder", "list", {}))).to.not.include(`**ID ${due.id}**`);
+  });
+
+  it("/reminder delete says when a reminder was already sent (#64)", async () => {
+    const sent = reminderStore.addReminder({
+      guildId: "guild-1",
+      type: "task",
+      itemId: 1,
+      title: "Write report",
+      remindAt: new Date(Date.now() - 60_000).toISOString(),
+      createdBy: "100000000000000001",
+    });
+    reminderStore.saveReminders(
+      reminderStore.getReminders().map((r) => (r.id === sent.id ? { ...r, sent: true } : r))
+    );
+
+    const reply = await run("reminder", "delete", { id: sent.id });
+    expect(reply.ephemeral).to.equal(true);
+    expect(textOf(reply)).to.include("That reminder was already sent");
+  });
+
   // ---------- Event delete ----------
 
   it("/event delete removes the event, and a second delete reports it is gone", async () => {

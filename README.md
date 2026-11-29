@@ -28,6 +28,7 @@ A Discord bot that helps server members organize events, manage tasks, and keep 
 ### Reminders
 - Create reminders for existing tasks and events.
 - See your pending reminders with `/reminder list`.
+- Cancel one of your reminders with `/reminder delete`.
 - Receive reminders through Discord direct messages.
 - Reminders are checked automatically by the bot.
 - Reminders for deleted events and completed tasks are skipped.
@@ -48,6 +49,7 @@ The bot uses Discord slash commands. Type `/` in a server where the bot is insta
 | `/task complete` | Complete or reopen a task. |
 | `/reminder add` | Create a reminder for a task or event. |
 | `/reminder list` | See your pending reminders and their IDs. |
+| `/reminder delete` | Cancel one of your reminders. |
 
 Dates use the `YYYY-MM-DD` format, and times use the 24-hour `HH:MM` format.
 

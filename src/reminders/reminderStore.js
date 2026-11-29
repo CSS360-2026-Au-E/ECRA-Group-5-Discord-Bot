@@ -16,6 +16,18 @@ export function getReminders() {
   }
 }
 
+// Remove one reminder so it is never sent (issue #64).
+// Returns the removed reminder, or null if there is no reminder with that ID.
+export function deleteReminder(id) {
+  const reminders = getReminders();
+  const index = reminders.findIndex((r) => r.id === id);
+  if (index === -1) return null;
+
+  const [removed] = reminders.splice(index, 1);
+  saveReminders(reminders);
+  return removed;
+}
+
 // Save all reminders.
 export function saveReminders(reminders) {
   fs.mkdirSync(DATA_DIR, { recursive: true });
