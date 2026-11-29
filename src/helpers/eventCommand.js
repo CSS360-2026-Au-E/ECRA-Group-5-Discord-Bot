@@ -10,6 +10,7 @@ import {
 import { canChangeEvent, noPermissionReply } from "./permissions";
 import { skipRemindersFor } from "../reminders/reminderStore";
 import { REPEAT_OPTIONS, nextOccurrence, repeatLabel } from "./recurrence";
+import { RSVP_EMOJIS, RSVP_HINT, RSVP_LABELS, rsvpCounts, rsvpLists } from "./rsvp";
 
 // The repeat choices for /event add, and for /event edit (which can also stop repeating)
 const repeatChoices = Object.entries(REPEAT_OPTIONS).map(([value, name]) => ({ name, value }));
@@ -20,6 +21,7 @@ const repeatChoices = Object.entries(REPEAT_OPTIONS).map(([value, name]) => ({ n
 // /event edit id:3 repeat:none     -> stop repeating
 // /event delete id:3
 // /event list
+// /event who id:3   -> who RSVP'd going, maybe, or can't make it
 export const eventCommand = {
   data: new SlashCommandBuilder()
     .setName("event")
@@ -85,6 +87,14 @@ export const eventCommand = {
     )
     .addSubcommand((sub) =>
       sub.setName("list").setDescription("Show upcoming events and their IDs")
+    )
+    .addSubcommand((sub) =>
+      sub
+        .setName("who")
+        .setDescription("See who's going to an event (RSVP by reacting ✅ 🤔 ❌)")
+        .addIntegerOption((o) =>
+          o.setName("id").setDescription("Event ID, shown by /event list").setRequired(true)
+        )
     ),
 
   async execute(interaction) {
@@ -97,6 +107,8 @@ export const eventCommand = {
         return handleDelete(interaction);
       case "list":
         return handleList(interaction);
+      case "who":
+        return handleWho(interaction);
     }
   },
 };
@@ -150,8 +162,25 @@ async function handleAdd(interaction) {
     createdById: interaction.user.id,
   });
 
-  // Confirm it was added
-  return interaction.reply(`📅 **Event added!**\n${eventDetails(saved)}`);
+  // Confirm it was added, then react ✅ 🤔 ❌ so people can RSVP
+  await interaction.reply(`📅 **Event added!**\n${eventDetails(saved)}\n${RSVP_HINT}`);
+  await addRsvpReactions(interaction, saved);
+}
+
+// React to the "Event added!" message with ✅ 🤔 ❌ and remember which
+// message it was, so reactions on it count as RSVPs for this event.
+async function addRsvpReactions(interaction, event) {
+  if (typeof interaction.fetchReply !== "function") return;
+  try {
+    const message = await interaction.fetchReply();
+    updateCalendarEvent(event.id, { messageId: message.id, channelId: message.channelId });
+    for (const emoji of Object.keys(RSVP_EMOJIS)) {
+      await message.react(emoji);
+    }
+  } catch (error) {
+    // e.g. the bot is missing the Add Reactions permission in this channel
+    console.error("Could not add RSVP reactions:", error);
+  }
 }
 
 // /event edit
@@ -285,6 +314,30 @@ async function handleList(interaction) {
   return interaction.reply(`📅 **Upcoming events**\n${lines.join("\n")}${more}`);
 }
 
+// /event who
+// Lists who reacted ✅ 🤔 or ❌ on the event's "Event added!" message.
+async function handleWho(interaction) {
+  const id = interaction.options.getInteger("id");
+  const event = getCalendarEventById(id, interaction.guildId);
+  if (!event) {
+    return interaction.reply({ content: `There is no event with ID ${id}.`, ephemeral: true });
+  }
+
+  const lists = rsvpLists(event);
+  const lines = Object.entries(RSVP_LABELS).map(([answer, label]) => {
+    const people = lists[answer].map((userId) => `<@${userId}>`).join(", ");
+    return `**${label} (${lists[answer].length}):** ${people || "nobody yet"}`;
+  });
+  const hint = event.messageId
+    ? ""
+    : "\n_This event was added before RSVPs existed, so there's no message to react to._";
+
+  return interaction.reply({
+    content: `🙋 **Who's coming to ${event.title}** (ID ${event.id})\n${lines.join("\n")}${hint}`,
+    allowedMentions: { parse: [] }, // show names without pinging anyone
+  });
+}
+
 // The text of an optional string option, trimmed. undefined if left blank.
 function optionalText(interaction, name) {
   const text = interaction.options.getString(name)?.trim();
@@ -300,6 +353,8 @@ function eventDetails(event) {
   ];
   if (event.repeat) lines.push(`**Repeats:** ${repeatLabel(event)}`);
   if (event.location) lines.push(`**Location:** ${event.location}`);
+  const counts = rsvpCounts(event);
+  if (counts) lines.push(`**RSVPs:** ${counts}`);
   if (event.description) lines.push(`**Description:** ${event.description}`);
   lines.push(`**Event ID:** ${event.id}`);
   return lines.join("\n");
