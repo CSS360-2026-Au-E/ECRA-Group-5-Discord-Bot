@@ -334,6 +334,54 @@ describe("Smoke test: core bot features", function () {
     expect(readJson("tasks.json")[0].done).to.equal(false);
   });
 
+  it("/task list shows only the tasks assigned to you, privately (#60)", async () => {
+    const mine = await run("task", "list", {}, asAssignee);
+    expect(mine.ephemeral).to.equal(true);
+    expect(textOf(mine)).to.include("Tasks assigned to you").and.include("**ID 1**").and.include("Write report");
+
+    // The creator isn't an assignee, so the task isn't on their list.
+    const creator = await run("task", "list", {});
+    expect(creator.ephemeral).to.equal(true);
+    expect(textOf(creator)).to.include("You have no tasks assigned to you");
+
+    // The same assignee in another server has no tasks there.
+    const elsewhere = await run("task", "list", {}, { ...asAssignee, guildId: "guild-2" });
+    expect(textOf(elsewhere)).to.include("You have no tasks assigned to you");
+  });
+
+  it("/task list puts open tasks first, soonest due first (#60)", () => {
+    const { tasksAssignedTo } = require("../src/helpers/taskCommand");
+    const me = "user-1";
+    const tasks = [
+      { id: 1, assigneeIds: [me], due: "2030-03-05", time: "09:00", done: false },
+      { id: 2, assigneeIds: [me], due: "2030-03-01", time: "09:00", done: true },
+      { id: 3, assigneeIds: ["someone-else"], due: "2030-03-01", time: "09:00", done: false },
+      { id: 4, assigneeIds: ["someone-else", me], due: "2030-03-02", time: "17:00", done: false },
+      { id: 5, assigneeIds: [me], due: "2030-03-02", time: "08:00", done: false },
+    ];
+    expect(tasksAssignedTo(tasks, me).map((t) => t.id)).to.deep.equal([5, 4, 1, 2]);
+  });
+
+  it("/task list sorts open tasks by priority, then by due date (#60)", () => {
+    const { tasksAssignedTo } = require("../src/helpers/taskCommand");
+    const me = "user-1";
+    const tasks = [
+      { id: 1, assigneeIds: [me], due: "2030-03-01", time: "09:00", priority: "low", done: false },
+      { id: 2, assigneeIds: [me], due: "2030-03-09", time: "09:00", priority: "high", done: false },
+      { id: 3, assigneeIds: [me], due: "2030-03-03", time: "09:00", done: false }, // no priority = medium
+      { id: 4, assigneeIds: [me], due: "2030-03-02", time: "09:00", priority: "medium", done: false },
+      { id: 5, assigneeIds: [me], due: "2030-03-01", time: "08:00", priority: "high", done: true },
+      { id: 6, assigneeIds: [me], due: "2030-03-05", time: "09:00", priority: "high", done: false },
+    ];
+    // High (6, 2 by due date), then medium (4, 3), then low (1), then the done task.
+    expect(tasksAssignedTo(tasks, me).map((t) => t.id)).to.deep.equal([6, 2, 4, 3, 1, 5]);
+  });
+
+  it("/task list shows each task's priority (#60)", async () => {
+    const mine = await run("task", "list", {}, asAssignee);
+    expect(textOf(mine)).to.match(/\*\*ID 1\*\* · 🟡 Medium · due /);
+  });
+
   it("notifies the user when saved task data is corrupted without overwriting it", async () => {
     const tasksFile = path.join(tmpDir, "data", "tasks.json");
     const originalData = fs.readFileSync(tasksFile, "utf8");

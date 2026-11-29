@@ -20,6 +20,7 @@ A Discord bot that helps server members organize events, manage tasks, and keep 
 ### Tasks
 - Create tasks with a title, due date, and time.
 - Assign tasks to one or more Discord users.
+- See the tasks assigned to you with `/task list`.
 - Edit existing tasks and manage assignees.
 - Mark tasks as complete.
 - Reopen completed tasks.
@@ -45,6 +46,7 @@ The bot uses Discord slash commands. Type `/` in a server where the bot is insta
 | `/event edit` | Edit an existing event. |
 | `/event delete` | Delete an event. |
 | `/task add` | Create and assign a task. |
+| `/task list` | See the tasks assigned to you. |
 | `/task edit` | Edit a task and manage its assignees. |
 | `/task complete` | Complete or reopen a task. |
 | `/reminder add` | Create a reminder for a task or event. |
