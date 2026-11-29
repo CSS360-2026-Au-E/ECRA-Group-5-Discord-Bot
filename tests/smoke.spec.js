@@ -1,0 +1,630 @@
+// Smoke test: drives every major feature of the bot end to end, without
+// connecting to Discord. Fake "interaction" objects stand in for slash
+// commands and go through the real interactionCreate handler, so command
+// routing, validation, the JSON stores and the replies are all exercised.
+//
+// Run with: npm test
+//
+// The stores save to <current working directory>/data, so the test switches
+// into a temporary folder BEFORE loading any bot code. Your real data/ folder
+// is never touched.
+
+// Written with require() (CommonJS) so newer Node versions don't load this
+// file as an ES module, which would bypass esbuild-runner.
+const { expect } = require("chai");
+const fs = require("fs");
+const os = require("os");
+const path = require("path");
+
+// ---------- Fakes ----------
+
+// The text of a reply, whether it was sent as a string or as { content }.
+const textOf = (reply) => (typeof reply === "string" ? reply : reply.content);
+
+// A fake slash-command interaction. `options` maps option names to values;
+// user options are passed as { id: "..." } objects.
+function fakeInteraction(commandName, subcommand, options = {}, actor = {}) {
+  const interaction = {
+    commandName,
+    user: actor.user ?? { id: "100000000000000001", username: "smoke-tester" },
+    memberPermissions: actor.memberPermissions ?? null,
+    guildId: actor.guildId ?? "guild-1",
+    replies: [],
+    replied: false,
+    deferred: false,
+    isChatInputCommand: () => true,
+    options: {
+      getSubcommand: () => subcommand,
+      getString: (name) => options[name] ?? null,
+      getInteger: (name) => options[name] ?? null,
+      getBoolean: (name) => options[name] ?? null,
+      getUser: (name) => options[name] ?? null,
+    },
+    async reply(message) {
+      interaction.replies.push(message);
+      interaction.replied = true;
+    },
+    async followUp(message) {
+      interaction.replies.push(message);
+    },
+  };
+  return interaction;
+}
+
+// A fake Discord client with one server. Records registered commands and DMs.
+function fakeClient() {
+  const client = {
+    registered: [],
+    dms: [],
+    user: { username: "SmokeBot" },
+    guilds: {
+      cache: new Map([
+        ["guild-1", { commands: { set: async (data) => client.registered.push(...data) } }],
+      ]),
+    },
+    users: {
+      cache: { size: 0 },
+      fetch: async (id) => ({
+        send: async (text) => client.dms.push({ to: id, text }),
+      }),
+    },
+  };
+  return client;
+}
+
+const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+// ---------- Test setup ----------
+
+describe("Smoke test: core bot features", function () {
+  this.timeout(10000);
+
+  let originalCwd;
+  let tmpDir;
+  let handleInteraction; // interactionCreate.execute
+  let commands;
+  let readyEvent;
+  let taskStore;
+  let reminderStore;
+
+  // Dates one year out so the test never goes stale.
+  const nextYear = new Date().getFullYear() + 1;
+  const futureDate = `${nextYear}-06-15`;
+  const reminderDate = `${nextYear}-06-14`;
+  const assignee = { id: "100000000000000002" };
+  const assignee2 = { id: "100000000000000003" };
+  // People other than the creator, for the permission checks (#34).
+  const stranger = { user: { id: "100000000000000009", username: "stranger" } };
+  const moderator = {
+    user: { id: "100000000000000008", username: "mod" },
+    memberPermissions: { has: () => true },
+  };
+  const asAssignee = { user: { id: assignee.id, username: "assignee" } };
+  // The same user, but running commands in a different server.
+  const otherServer = { guildId: "guild-2" };
+
+
+  // Send a slash command through the real handler; return its last reply.
+  async function run(commandName, subcommand, options, actor) {
+    const interaction = fakeInteraction(commandName, subcommand, options, actor);    await handleInteraction(interaction);
+    expect(interaction.replies, `${commandName} ${subcommand ?? ""} sent no reply`).to.not.be.empty;
+    return interaction.replies[interaction.replies.length - 1];
+  }
+
+  const readJson = (file) => JSON.parse(fs.readFileSync(path.join(tmpDir, "data", file), "utf8"));
+
+  before(() => {
+    originalCwd = process.cwd();
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "bot-smoke-"));
+    process.chdir(tmpDir);
+
+    process.env.CHANNEL_NAME = "general";
+    process.env.MEME_URL = "https://example.com/meme.png";
+
+    // Load bot code only after switching folders (see note at the top).
+    handleInteraction = require("../src/events/interactionCreate").default.execute;
+    commands = require("../src/helpers/commands").commands;
+    readyEvent = require("../src/events/ready").default;
+    taskStore = require("../src/helpers/taskStore");
+    reminderStore = require("../src/reminders/reminderStore");
+  });
+
+  after(() => {
+    process.chdir(originalCwd);
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  // ---------- Startup ----------
+
+  it("defines all five slash commands with valid Discord definitions", () => {
+    const names = commands.map((c) => c.data.toJSON().name);
+    expect(names).to.have.members(["calendar", "day", "event", "task", "reminder"]);
+  });
+
+  // ---------- Calendar ----------
+
+  it("/calendar shows the current month and a chosen month", async () => {
+    expect(textOf(await run("calendar", null, {}))).to.include("Su  Mo  Tu");
+    expect(textOf(await run("calendar", null, { month: 2, year: 2028 }))).to.include("February 2028");
+  });
+
+  it("/day shows a day's hour slots, and rejects a bad date without crashing", async () => {
+    const reply = textOf(await run("day", null, { date: futureDate, from: 9, to: 17 }));
+    expect(reply).to.include("9 AM").and.include("5 PM");
+
+    // The handler logs the caught error; hide that expected log here.
+    const originalError = console.error;
+    console.error = () => {};
+    let bad;
+    try {
+      bad = await run("day", null, { date: "not-a-date" });
+    } finally {
+      console.error = originalError;
+    }
+    expect(bad.ephemeral).to.equal(true);
+    expect(textOf(bad)).to.include("not a valid date");
+  });
+
+  // ---------- Events ----------
+
+  it("/event add saves an event and rejects an invalid date", async () => {
+    const reply = textOf(
+      await run("event", "add", { title: "Sprint demo", date: futureDate, time: "15:00", location: "UW1-031" })
+    );
+    expect(reply).to.include("Event added").and.include("Event ID:** 1");
+    expect(readJson("events.json")[0]).to.include({ title: "Sprint demo", location: "UW1-031" });
+
+    const bad = await run("event", "add", { title: "Bad", date: "2026-02-30", time: "10:00" });
+    expect(bad.ephemeral).to.equal(true);
+  });
+
+  it("/event edit changes only the fields given", async () => {
+    const reply = textOf(await run("event", "edit", { id: 1, time: "16:30" }));
+    expect(reply).to.include("Event updated").and.include("Changed: time");
+    expect(readJson("events.json")[0]).to.include({ time: "16:30", location: "UW1-031" });
+  });
+
+    it("/event edit and delete refuse anyone who isn't the creator or a moderator", async () => {
+    const before = readJson("events.json");
+
+    const edit = await run("event", "edit", { id: 1, title: "Hijacked" }, stranger);
+    expect(edit.ephemeral).to.equal(true);
+    expect(textOf(edit)).to.include("don't have permission");
+
+    const del = await run("event", "delete", { id: 1 }, stranger);
+    expect(del.ephemeral).to.equal(true);
+    expect(textOf(del)).to.include("don't have permission");
+
+    expect(readJson("events.json")).to.deep.equal(before);
+  });
+
+  it("/event edit lets a moderator change someone else's event", async () => {
+    const reply = textOf(await run("event", "edit", { id: 1, location: "UW1-031" }, moderator));
+    expect(reply).to.include("Event updated");
+  });
+    it("keeps events separate between servers", async () => {
+    expect(readJson("events.json")[0]).to.include({ guildId: "guild-1" });
+
+    const list = textOf(await run("event", "list", {}, otherServer));
+    expect(list).to.include("No upcoming events");
+
+    const edit = await run("event", "edit", { id: 1, title: "Other server" }, otherServer);
+    expect(edit.ephemeral).to.equal(true);
+    expect(textOf(edit)).to.include("There is no event with ID 1");
+  });
+
+  // ---------- Tasks ----------
+
+  it("/task add saves a task with assignees", async () => {
+    const reply = textOf(
+      await run("task", "add", { title: "Write report", due: futureDate, time: "17:00", assignee })
+    );
+    expect(reply).to.include("Task added").and.include(`<@${assignee.id}>`);
+    expect(readJson("tasks.json")[0]).to.include({ id: 1, done: false });
+  });
+
+  it("/task add defaults to Medium priority, and saves a chosen priority", async () => {
+    expect(readJson("tasks.json")[0]).to.include({ priority: "medium" });
+
+    const reply = textOf(
+      await run("task", "add", { title: "Fix bug", due: futureDate, time: "12:00", assignee, priority: "high" })
+    );
+    expect(reply).to.include("**Priority:** 🔴 High");
+    expect(readJson("tasks.json")[1]).to.include({ title: "Fix bug", priority: "high" });
+  });
+
+  it("/task edit changes the priority", async () => {
+    const reply = textOf(await run("task", "edit", { id: 2, priority: "low" }));
+    expect(reply).to.include("Changed: priority").and.include("🟢 Low");
+    expect(readJson("tasks.json")[1]).to.include({ priority: "low" });
+  });
+
+  it("/task edit adds an assignee", async () => {
+    const reply = textOf(await run("task", "edit", { id: 1, add_assignee: assignee2 }));
+    expect(reply).to.include("Task updated");
+    expect(readJson("tasks.json")[0].assigneeIds).to.deep.equal([assignee.id, assignee2.id]);
+  });
+
+  it("/task edit changes the due date and time", async () => {
+    const newDue = `${nextYear}-06-16`;
+
+    const reply = textOf(
+      await run("task", "edit", { id: 1, due: newDue, time: "18:30" })
+    );
+
+    expect(reply).to.include("Task updated");
+    expect(readJson("tasks.json")[0]).to.include({
+      due: newDue,
+      time: "18:30",
+    });
+  });
+
+  it("/task edit rejects invalid dates and times without changing the task", async () => {
+    const originalTask = { ...readJson("tasks.json")[0] };
+
+    const badDate = await run("task", "edit", {
+      id: 1,
+      due: "2026-02-30",
+    });
+    expect(badDate.ephemeral).to.equal(true);
+    expect(readJson("tasks.json")[0]).to.deep.equal(originalTask);
+
+    const badTime = await run("task", "edit", {
+      id: 1,
+      time: "25:99",
+    });
+    expect(badTime.ephemeral).to.equal(true);
+    expect(readJson("tasks.json")[0]).to.deep.equal(originalTask);
+  });
+
+  it("/task edit removes an assignee", async () => {
+    const reply = textOf(
+      await run("task", "edit", { id: 1, remove_assignee: assignee2 })
+    );
+
+    expect(reply).to.include("Task updated");
+    expect(readJson("tasks.json")[0].assigneeIds).to.deep.equal([assignee.id]);
+  });
+
+  it("/task edit prevents removing the last assignee", async () => {
+    const reply = await run("task", "edit", {
+      id: 1,
+      remove_assignee: assignee,
+    });
+
+    expect(reply.ephemeral).to.equal(true);
+    expect(textOf(reply)).to.include("at least one assignee");
+    expect(readJson("tasks.json")[0].assigneeIds).to.deep.equal([assignee.id]);
+  });
+
+  it("/task complete marks a task done and undo reopens it", async () => {
+    expect(textOf(await run("task", "complete", { id: 1 }))).to.include("Task complete");
+    expect(readJson("tasks.json")[0].done).to.equal(true);
+
+    expect(textOf(await run("task", "complete", { id: 1, undo: true }))).to.include("Task reopened");
+    expect(readJson("tasks.json")[0].done).to.equal(false);
+  });
+
+    it("/task edit and complete refuse anyone who isn't the creator, an assignee, or a moderator", async () => {
+    const before = readJson("tasks.json");
+
+    const edit = await run("task", "edit", { id: 1, title: "Hijacked" }, stranger);
+    expect(edit.ephemeral).to.equal(true);
+    expect(textOf(edit)).to.include("don't have permission");
+
+    const complete = await run("task", "complete", { id: 1 }, stranger);
+    expect(complete.ephemeral).to.equal(true);
+    expect(textOf(complete)).to.include("don't have permission");
+
+    expect(readJson("tasks.json")).to.deep.equal(before);
+  });
+
+  it("keeps tasks separate between servers", async () => {
+    expect(readJson("tasks.json")[0]).to.include({ guildId: "guild-1" });
+
+    const complete = await run("task", "complete", { id: 1 }, otherServer);
+    expect(complete.ephemeral).to.equal(true);
+    expect(textOf(complete)).to.include("There is no task with ID 1");
+    expect(readJson("tasks.json")[0].done).to.equal(false);
+  });
+
+  it("/task complete works for an assignee who didn't create the task", async () => {
+    expect(textOf(await run("task", "complete", { id: 1 }, asAssignee))).to.include("Task complete");
+    expect(textOf(await run("task", "complete", { id: 1, undo: true }, asAssignee))).to.include("Task reopened");
+    expect(readJson("tasks.json")[0].done).to.equal(false);
+  });
+
+  it("/task list shows only the tasks assigned to you, privately (#60)", async () => {
+    const mine = await run("task", "list", {}, asAssignee);
+    expect(mine.ephemeral).to.equal(true);
+    expect(textOf(mine)).to.include("Tasks assigned to you").and.include("**ID 1**").and.include("Write report");
+
+    // The creator isn't an assignee, so the task isn't on their list.
+    const creator = await run("task", "list", {});
+    expect(creator.ephemeral).to.equal(true);
+    expect(textOf(creator)).to.include("You have no tasks assigned to you");
+
+    // The same assignee in another server has no tasks there.
+    const elsewhere = await run("task", "list", {}, { ...asAssignee, guildId: "guild-2" });
+    expect(textOf(elsewhere)).to.include("You have no tasks assigned to you");
+  });
+
+  it("/task list puts open tasks first, soonest due first (#60)", () => {
+    const { tasksAssignedTo } = require("../src/helpers/taskCommand");
+    const me = "user-1";
+    const tasks = [
+      { id: 1, assigneeIds: [me], due: "2030-03-05", time: "09:00", done: false },
+      { id: 2, assigneeIds: [me], due: "2030-03-01", time: "09:00", done: true },
+      { id: 3, assigneeIds: ["someone-else"], due: "2030-03-01", time: "09:00", done: false },
+      { id: 4, assigneeIds: ["someone-else", me], due: "2030-03-02", time: "17:00", done: false },
+      { id: 5, assigneeIds: [me], due: "2030-03-02", time: "08:00", done: false },
+    ];
+    expect(tasksAssignedTo(tasks, me).map((t) => t.id)).to.deep.equal([5, 4, 1, 2]);
+  });
+
+  it("/task list sorts open tasks by priority, then by due date (#60)", () => {
+    const { tasksAssignedTo } = require("../src/helpers/taskCommand");
+    const me = "user-1";
+    const tasks = [
+      { id: 1, assigneeIds: [me], due: "2030-03-01", time: "09:00", priority: "low", done: false },
+      { id: 2, assigneeIds: [me], due: "2030-03-09", time: "09:00", priority: "high", done: false },
+      { id: 3, assigneeIds: [me], due: "2030-03-03", time: "09:00", done: false }, // no priority = medium
+      { id: 4, assigneeIds: [me], due: "2030-03-02", time: "09:00", priority: "medium", done: false },
+      { id: 5, assigneeIds: [me], due: "2030-03-01", time: "08:00", priority: "high", done: true },
+      { id: 6, assigneeIds: [me], due: "2030-03-05", time: "09:00", priority: "high", done: false },
+    ];
+    // High (6, 2 by due date), then medium (4, 3), then low (1), then the done task.
+    expect(tasksAssignedTo(tasks, me).map((t) => t.id)).to.deep.equal([6, 2, 4, 3, 1, 5]);
+  });
+
+  it("/task list shows each task's priority (#60)", async () => {
+    const mine = await run("task", "list", {}, asAssignee);
+    expect(textOf(mine)).to.match(/\*\*ID 1\*\* · 🟡 Medium · due /);
+  });
+
+  it("notifies the user when saved task data is corrupted without overwriting it", async () => {
+    const tasksFile = path.join(tmpDir, "data", "tasks.json");
+    const originalData = fs.readFileSync(tasksFile, "utf8");
+    const corruptedData = "{ invalid json";
+
+    fs.writeFileSync(tasksFile, corruptedData);
+
+    // Hide the expected error log from the centralized interaction handler.
+    const originalError = console.error;
+    console.error = () => {};
+
+    try {
+      const reply = await run("task", "add", {
+        title: "New task",
+        due: futureDate,
+        time: "17:00",
+        assignee,
+      });
+
+      expect(reply.ephemeral).to.equal(true);
+      expect(textOf(reply)).to.include("corrupted");
+      expect(textOf(reply)).to.include("not been overwritten");
+
+      expect(fs.readFileSync(tasksFile, "utf8")).to.equal(corruptedData);
+    } finally {
+      console.error = originalError;
+
+      // Restore the original task data for the remaining smoke tests.
+      fs.writeFileSync(tasksFile, originalData);
+    }
+  });
+
+  // ---------- Reminders ----------
+
+  it("/reminder add creates a reminder for an existing task", async () => {
+    const reply = textOf(
+      await run("reminder", "add", { type: "task", item_id: 1, date: reminderDate, time: "09:00" })
+    );
+    expect(reply).to.include("Reminder created");
+    expect(readJson("reminders.json")[0]).to.include({ type: "task", itemId: 1, sent: false });
+  });
+
+  it("/reminder add shows PST for a winter date and PDT for a summer date (#42)", async () => {
+    const winter = textOf(
+      await run("reminder", "add", { type: "task", item_id: 1, date: `${nextYear}-01-15`, time: "09:00" })
+    );
+    expect(winter).to.include(`Jan 15, ${nextYear} at 9:00 AM PST`);
+    expect(winter).to.not.include("PDT");
+
+    const summer = textOf(
+      await run("reminder", "add", { type: "task", item_id: 1, date: `${nextYear}-07-15`, time: "09:00" })
+    );
+    expect(summer).to.include(`Jul 15, ${nextYear} at 9:00 AM PDT`);
+    expect(summer).to.not.include("PST");
+  });
+
+  it("/reminder add refuses an item that does not exist", async () => {
+    const bad = await run("reminder", "add", { type: "event", item_id: 99, date: reminderDate, time: "09:00" });
+    expect(bad.ephemeral).to.equal(true);
+  });
+
+  it("/reminder list shows only your pending reminders, soonest first, privately (#63)", async () => {
+    // A second reminder that comes due before the one added above.
+    const earlierDate = `${nextYear}-06-01`;
+    await run("reminder", "add", { type: "task", item_id: 1, date: earlierDate, time: "08:00" });
+
+    const list = await run("reminder", "list", {});
+    expect(list.ephemeral).to.equal(true);
+    const text = textOf(list);
+    expect(text).to.include("Your pending reminders").and.include("task 1: Write report");
+    expect(text).to.include(`Jun 1, ${nextYear} at 8:00 AM PDT`);
+    expect(text.indexOf(`Jun 1, ${nextYear}`)).to.be.lessThan(text.indexOf(`Jun 14, ${nextYear}`));
+
+    // Someone else, or the same person in another server, sees none of them.
+    for (const actor of [stranger, otherServer]) {
+      const empty = await run("reminder", "list", {}, actor);
+      expect(empty.ephemeral).to.equal(true);
+      expect(textOf(empty)).to.include("You have no pending reminders");
+    }
+  });
+
+  it("/reminder list leaves out sent and skipped reminders (#63)", () => {
+    const { pendingRemindersFor } = require("../src/helpers/reminderCommand");
+    const me = "user-1";
+    const reminders = [
+      { id: 1, createdBy: me, guildId: "g", sent: false, remindAt: "2030-03-02T09:00:00-08:00" },
+      { id: 2, createdBy: me, guildId: "g", sent: true, remindAt: "2030-03-01T09:00:00-08:00" },
+      { id: 3, createdBy: me, guildId: "g", sent: true, skipped: true, remindAt: "2030-03-01T09:00:00-08:00" },
+      { id: 4, createdBy: "someone-else", guildId: "g", sent: false, remindAt: "2030-03-01T09:00:00-08:00" },
+      { id: 5, createdBy: me, guildId: "other", sent: false, remindAt: "2030-03-01T09:00:00-08:00" },
+      { id: 6, createdBy: me, guildId: "g", sent: false, remindAt: "2030-03-01T09:00:00-08:00" },
+    ];
+    expect(pendingRemindersFor(reminders, me, "g").map((r) => r.id)).to.deep.equal([6, 1]);
+  });
+
+  it("/reminder delete refuses other people, other servers and unknown IDs (#64)", async () => {
+    const before = readJson("reminders.json");
+    const mine = before[0];
+
+    const notMine = await run("reminder", "delete", { id: mine.id }, stranger);
+    expect(notMine.ephemeral).to.equal(true);
+    expect(textOf(notMine)).to.include("You can only cancel your own reminders");
+
+    const elsewhere = await run("reminder", "delete", { id: mine.id }, otherServer);
+    expect(elsewhere.ephemeral).to.equal(true);
+    expect(textOf(elsewhere)).to.include(`I couldn't find reminder ID ${mine.id}`);
+
+    const unknown = await run("reminder", "delete", { id: 999 });
+    expect(textOf(unknown)).to.include("I couldn't find reminder ID 999");
+
+    expect(readJson("reminders.json")).to.deep.equal(before);
+  });
+
+  it("/reminder delete cancels your own reminder so it is never sent (#64)", async () => {
+    // A reminder that is already due. The scheduler would DM it on startup
+    // (see the "on ready" test below, which expects only its own DM).
+    const due = reminderStore.addReminder({
+      guildId: "guild-1",
+      type: "task",
+      itemId: 1,
+      title: "Write report",
+      remindAt: new Date(Date.now() - 60_000).toISOString(),
+      createdBy: "100000000000000001",
+    });
+
+    const reply = await run("reminder", "delete", { id: due.id });
+    expect(reply.ephemeral).to.equal(true);
+    expect(textOf(reply)).to.include(`Reminder cancelled: Write report (reminder ID ${due.id})`);
+    expect(readJson("reminders.json").map((r) => r.id)).to.not.include(due.id);
+    expect(textOf(await run("reminder", "list", {}))).to.not.include(`**ID ${due.id}**`);
+  });
+
+  it("/reminder delete says when a reminder was already sent (#64)", async () => {
+    const sent = reminderStore.addReminder({
+      guildId: "guild-1",
+      type: "task",
+      itemId: 1,
+      title: "Write report",
+      remindAt: new Date(Date.now() - 60_000).toISOString(),
+      createdBy: "100000000000000001",
+    });
+    reminderStore.saveReminders(
+      reminderStore.getReminders().map((r) => (r.id === sent.id ? { ...r, sent: true } : r))
+    );
+
+    const reply = await run("reminder", "delete", { id: sent.id });
+    expect(reply.ephemeral).to.equal(true);
+    expect(textOf(reply)).to.include("That reminder was already sent");
+  });
+
+  // ---------- Event delete ----------
+
+  it("/event delete removes the event, and a second delete reports it is gone", async () => {
+    expect(textOf(await run("event", "delete", { id: 1 }))).to.include("Event deleted");
+    expect(readJson("events.json")).to.be.empty;
+
+    const again = await run("event", "delete", { id: 1 });
+    expect(again.ephemeral).to.equal(true);
+  });
+
+  it("never reuses the ID of a deleted event (#41)", async () => {
+    const add = async (title) => {
+      await run("event", "add", { title, date: futureDate, time: "10:00" });
+      return readJson("events.json").find((e) => e.title === title).id;
+    };
+
+    // Event 1 was deleted above, so a new event must not get ID 1 again.
+    const first = await add("ID test A");
+    const second = await add("ID test B");
+    expect(first).to.equal(2);
+    expect(second).to.equal(3);
+
+    // Delete the newest event, then add another: it gets a new ID, not 3.
+    await run("event", "delete", { id: second });
+    expect(await add("ID test C")).to.equal(4);
+  });
+
+  it("cancels an event's pending reminders when the event is deleted (#41)", async () => {
+    const eventId = readJson("events.json").find((e) => e.title === "ID test C").id;
+    await run("reminder", "add", { type: "event", item_id: eventId, date: reminderDate, time: "09:00" });
+
+    const reply = textOf(await run("event", "delete", { id: eventId }));
+    expect(reply).to.include("Event deleted").and.include("1 reminder for it cancelled");
+
+    const reminder = readJson("reminders.json").find((r) => r.type === "event" && r.itemId === eventId);
+    expect(reminder).to.include({ sent: true, skipped: true });
+
+    // A new event never takes over the cancelled reminder.
+    await run("event", "add", { title: "ID test D", date: futureDate, time: "10:00" });
+    expect(readJson("events.json").find((e) => e.title === "ID test D").id).to.not.equal(eventId);
+  });
+
+  it("gives tasks and reminders new IDs from a counter that only goes up (#41)", () => {
+    const counters = readJson("counters.json");
+    const highest = (file) => Math.max(...readJson(file).map((item) => item.id));
+    expect(counters.events).to.equal(highest("events.json"));
+    expect(counters.tasks).to.equal(highest("tasks.json"));
+    expect(counters.reminders).to.equal(highest("reminders.json"));
+  });
+
+  // ---------- Bot startup + reminder delivery ----------
+
+  it("on ready: registers commands with each server and DMs any reminder that is due", async () => {
+    // A reminder that came due a minute ago, for the open task.
+    expect(taskStore.getTaskById(1)).to.include({ done: false });
+    reminderStore.addReminder({
+      type: "task",
+      itemId: 1,
+      title: "Write report",
+      remindAt: new Date(Date.now() - 60_000).toISOString(),
+      createdBy: assignee.id,
+    });
+
+    const client = fakeClient();
+    await readyEvent.execute(client); // also starts the reminder scheduler
+    await wait(200); // the scheduler's first check runs right away
+
+    expect(client.registered.map((c) => c.name)).to.include.members(["calendar", "task", "reminder"]);
+    expect(client.dms).to.have.lengthOf(1);
+    expect(client.dms[0]).to.include({ to: assignee.id });
+
+    expect(client.dms[0].text)
+      .to.include("Reminder: Write report")
+      .and.include("Type:** task")
+      .and.include(`Jun 16, ${nextYear} at 6:30 PM`)
+      .and.include("ID:** 1");
+
+    const due = readJson("reminders.json").find((r) => r.createdBy === assignee.id);
+    expect(due.sent).to.equal(true);
+  });
+
+  // ---------- Welcome message ----------
+
+  it("welcomes a new member in the configured channel", async () => {
+    const sent = [];
+    const member = {
+      id: "100000000000000004",
+      guild: { channels: { cache: [{ name: "general", send: (msg) => sent.push(msg) }] } },
+    };
+    await require("../src/events/guildMemberAdd").default.execute(member);
+
+    expect(sent).to.have.lengthOf(1);
+    expect(sent[0].content).to.include(`<@${member.id}>`);
+    expect(sent[0].embeds).to.have.lengthOf(1);
+  });
+});
