@@ -98,6 +98,11 @@ async function handleAdd(interaction) {
       ephemeral: true,
     });
   }
+  // Times skipped when clocks spring forward don't exist (daylight saving)
+  const skipped = cal.skippedTimeError(date, time);
+  if (skipped) {
+    return interaction.reply({ content: skipped, ephemeral: true });
+  }
 
   // Save the event
   const saved = addCalendarEvent({
@@ -152,6 +157,14 @@ async function handleEdit(interaction) {
       });
     }
     changes.time = time;
+  }
+
+  // The new date and time together must exist (daylight saving)
+  if (changes.date !== undefined || changes.time !== undefined) {
+    const skipped = cal.skippedTimeError(changes.date ?? event.date, changes.time ?? event.time);
+    if (skipped) {
+      return interaction.reply({ content: skipped, ephemeral: true });
+    }
   }
 
   // TODO: decide how a user clears location/description (e.g. typing "none").

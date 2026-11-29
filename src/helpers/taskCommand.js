@@ -121,6 +121,11 @@ async function handleAdd(interaction) {
       ephemeral: true,
     });
   }
+  // Times skipped when clocks spring forward don't exist (daylight saving)
+  const skipped = cal.skippedTimeError(due, time);
+  if (skipped) {
+    return interaction.reply({ content: skipped, ephemeral: true });
+  }
 
   const dueAt = dueDateTime(due, time);
   if (dueAt < cal.now()) {
@@ -187,7 +192,7 @@ async function handleEdit(interaction) {
   const priority = interaction.options.getString("priority");
   if (priority) changes.priority = priority;
 
-  const dateTimeResult = getDateTimeChanges(interaction);
+  const dateTimeResult = getDateTimeChanges(interaction, task);
   if (dateTimeResult.error) {
     return interaction.reply({
       content: dateTimeResult.error,
@@ -228,7 +233,7 @@ async function handleEdit(interaction) {
 }
 
 // Validate and collect any due-date or time changes.
-function getDateTimeChanges(interaction) {
+function getDateTimeChanges(interaction, task) {
   const changes = {};
 
   const due = interaction.options.getString("due")?.trim();
@@ -250,6 +255,12 @@ function getDateTimeChanges(interaction) {
       };
     }
     changes.time = time;
+  }
+
+  // The new due date and time together must exist (daylight saving)
+  if (changes.due || changes.time) {
+    const skipped = cal.skippedTimeError(changes.due ?? task.due, changes.time ?? task.time);
+    if (skipped) return { error: skipped };
   }
 
   return { changes };
@@ -291,8 +302,7 @@ function getAssigneeChanges(interaction, task) {
 
 // The due date and time of a task as a Pacific-time Luxon date
 function dueDateTime(due, time) {
-  const [hour, minute] = time.split(":").map(Number);
-  return cal.toDate(due).set({ hour, minute });
+  return cal.atTime(due, time);
 }
 
 // The lines shown after a task is added or edited
