@@ -223,6 +223,22 @@ describe("Smoke test: core bot features", function () {
     expect(readJson("tasks.json")[0]).to.include({ id: 1, done: false });
   });
 
+  it("/task add defaults to Medium priority, and saves a chosen priority", async () => {
+    expect(readJson("tasks.json")[0]).to.include({ priority: "medium" });
+
+    const reply = textOf(
+      await run("task", "add", { title: "Fix bug", due: futureDate, time: "12:00", assignee, priority: "high" })
+    );
+    expect(reply).to.include("**Priority:** 🔴 High");
+    expect(readJson("tasks.json")[1]).to.include({ title: "Fix bug", priority: "high" });
+  });
+
+  it("/task edit changes the priority", async () => {
+    const reply = textOf(await run("task", "edit", { id: 2, priority: "low" }));
+    expect(reply).to.include("Changed: priority").and.include("🟢 Low");
+    expect(readJson("tasks.json")[1]).to.include({ priority: "low" });
+  });
+
   it("/task edit adds an assignee", async () => {
     const reply = textOf(await run("task", "edit", { id: 1, add_assignee: assignee2 }));
     expect(reply).to.include("Task updated");
@@ -388,9 +404,112 @@ describe("Smoke test: core bot features", function () {
     expect(readJson("reminders.json")[0]).to.include({ type: "task", itemId: 1, sent: false });
   });
 
+  it("/reminder add shows PST for a winter date and PDT for a summer date (#42)", async () => {
+    const winter = textOf(
+      await run("reminder", "add", { type: "task", item_id: 1, date: `${nextYear}-01-15`, time: "09:00" })
+    );
+    expect(winter).to.include(`Jan 15, ${nextYear} at 9:00 AM PST`);
+    expect(winter).to.not.include("PDT");
+
+    const summer = textOf(
+      await run("reminder", "add", { type: "task", item_id: 1, date: `${nextYear}-07-15`, time: "09:00" })
+    );
+    expect(summer).to.include(`Jul 15, ${nextYear} at 9:00 AM PDT`);
+    expect(summer).to.not.include("PST");
+  });
+
   it("/reminder add refuses an item that does not exist", async () => {
     const bad = await run("reminder", "add", { type: "event", item_id: 99, date: reminderDate, time: "09:00" });
     expect(bad.ephemeral).to.equal(true);
+  });
+
+  it("/reminder list shows only your pending reminders, soonest first, privately (#63)", async () => {
+    // A second reminder that comes due before the one added above.
+    const earlierDate = `${nextYear}-06-01`;
+    await run("reminder", "add", { type: "task", item_id: 1, date: earlierDate, time: "08:00" });
+
+    const list = await run("reminder", "list", {});
+    expect(list.ephemeral).to.equal(true);
+    const text = textOf(list);
+    expect(text).to.include("Your pending reminders").and.include("task 1: Write report");
+    expect(text).to.include(`Jun 1, ${nextYear} at 8:00 AM PDT`);
+    expect(text.indexOf(`Jun 1, ${nextYear}`)).to.be.lessThan(text.indexOf(`Jun 14, ${nextYear}`));
+
+    // Someone else, or the same person in another server, sees none of them.
+    for (const actor of [stranger, otherServer]) {
+      const empty = await run("reminder", "list", {}, actor);
+      expect(empty.ephemeral).to.equal(true);
+      expect(textOf(empty)).to.include("You have no pending reminders");
+    }
+  });
+
+  it("/reminder list leaves out sent and skipped reminders (#63)", () => {
+    const { pendingRemindersFor } = require("../src/helpers/reminderCommand");
+    const me = "user-1";
+    const reminders = [
+      { id: 1, createdBy: me, guildId: "g", sent: false, remindAt: "2030-03-02T09:00:00-08:00" },
+      { id: 2, createdBy: me, guildId: "g", sent: true, remindAt: "2030-03-01T09:00:00-08:00" },
+      { id: 3, createdBy: me, guildId: "g", sent: true, skipped: true, remindAt: "2030-03-01T09:00:00-08:00" },
+      { id: 4, createdBy: "someone-else", guildId: "g", sent: false, remindAt: "2030-03-01T09:00:00-08:00" },
+      { id: 5, createdBy: me, guildId: "other", sent: false, remindAt: "2030-03-01T09:00:00-08:00" },
+      { id: 6, createdBy: me, guildId: "g", sent: false, remindAt: "2030-03-01T09:00:00-08:00" },
+    ];
+    expect(pendingRemindersFor(reminders, me, "g").map((r) => r.id)).to.deep.equal([6, 1]);
+  });
+
+  it("/reminder delete refuses other people, other servers and unknown IDs (#64)", async () => {
+    const before = readJson("reminders.json");
+    const mine = before[0];
+
+    const notMine = await run("reminder", "delete", { id: mine.id }, stranger);
+    expect(notMine.ephemeral).to.equal(true);
+    expect(textOf(notMine)).to.include("You can only cancel your own reminders");
+
+    const elsewhere = await run("reminder", "delete", { id: mine.id }, otherServer);
+    expect(elsewhere.ephemeral).to.equal(true);
+    expect(textOf(elsewhere)).to.include(`I couldn't find reminder ID ${mine.id}`);
+
+    const unknown = await run("reminder", "delete", { id: 999 });
+    expect(textOf(unknown)).to.include("I couldn't find reminder ID 999");
+
+    expect(readJson("reminders.json")).to.deep.equal(before);
+  });
+
+  it("/reminder delete cancels your own reminder so it is never sent (#64)", async () => {
+    // A reminder that is already due. The scheduler would DM it on startup
+    // (see the "on ready" test below, which expects only its own DM).
+    const due = reminderStore.addReminder({
+      guildId: "guild-1",
+      type: "task",
+      itemId: 1,
+      title: "Write report",
+      remindAt: new Date(Date.now() - 60_000).toISOString(),
+      createdBy: "100000000000000001",
+    });
+
+    const reply = await run("reminder", "delete", { id: due.id });
+    expect(reply.ephemeral).to.equal(true);
+    expect(textOf(reply)).to.include(`Reminder cancelled: Write report (reminder ID ${due.id})`);
+    expect(readJson("reminders.json").map((r) => r.id)).to.not.include(due.id);
+    expect(textOf(await run("reminder", "list", {}))).to.not.include(`**ID ${due.id}**`);
+  });
+
+  it("/reminder delete says when a reminder was already sent (#64)", async () => {
+    const sent = reminderStore.addReminder({
+      guildId: "guild-1",
+      type: "task",
+      itemId: 1,
+      title: "Write report",
+      remindAt: new Date(Date.now() - 60_000).toISOString(),
+      createdBy: "100000000000000001",
+    });
+    reminderStore.saveReminders(
+      reminderStore.getReminders().map((r) => (r.id === sent.id ? { ...r, sent: true } : r))
+    );
+
+    const reply = await run("reminder", "delete", { id: sent.id });
+    expect(reply.ephemeral).to.equal(true);
+    expect(textOf(reply)).to.include("That reminder was already sent");
   });
 
   // ---------- Event delete ----------
@@ -401,6 +520,46 @@ describe("Smoke test: core bot features", function () {
 
     const again = await run("event", "delete", { id: 1 });
     expect(again.ephemeral).to.equal(true);
+  });
+
+  it("never reuses the ID of a deleted event (#41)", async () => {
+    const add = async (title) => {
+      await run("event", "add", { title, date: futureDate, time: "10:00" });
+      return readJson("events.json").find((e) => e.title === title).id;
+    };
+
+    // Event 1 was deleted above, so a new event must not get ID 1 again.
+    const first = await add("ID test A");
+    const second = await add("ID test B");
+    expect(first).to.equal(2);
+    expect(second).to.equal(3);
+
+    // Delete the newest event, then add another: it gets a new ID, not 3.
+    await run("event", "delete", { id: second });
+    expect(await add("ID test C")).to.equal(4);
+  });
+
+  it("cancels an event's pending reminders when the event is deleted (#41)", async () => {
+    const eventId = readJson("events.json").find((e) => e.title === "ID test C").id;
+    await run("reminder", "add", { type: "event", item_id: eventId, date: reminderDate, time: "09:00" });
+
+    const reply = textOf(await run("event", "delete", { id: eventId }));
+    expect(reply).to.include("Event deleted").and.include("1 reminder for it cancelled");
+
+    const reminder = readJson("reminders.json").find((r) => r.type === "event" && r.itemId === eventId);
+    expect(reminder).to.include({ sent: true, skipped: true });
+
+    // A new event never takes over the cancelled reminder.
+    await run("event", "add", { title: "ID test D", date: futureDate, time: "10:00" });
+    expect(readJson("events.json").find((e) => e.title === "ID test D").id).to.not.equal(eventId);
+  });
+
+  it("gives tasks and reminders new IDs from a counter that only goes up (#41)", () => {
+    const counters = readJson("counters.json");
+    const highest = (file) => Math.max(...readJson(file).map((item) => item.id));
+    expect(counters.events).to.equal(highest("events.json"));
+    expect(counters.tasks).to.equal(highest("tasks.json"));
+    expect(counters.reminders).to.equal(highest("reminders.json"));
   });
 
   // ---------- Bot startup + reminder delivery ----------

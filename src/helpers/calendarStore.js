@@ -1,5 +1,6 @@
 import fs from "fs";
 import path from "path";
+import { nextId } from "./idCounter";
 
 // All calendar events are saved in data/events.json
 const DATA_DIR = path.join(process.cwd(), "data");
@@ -25,14 +26,13 @@ export function saveCalendarEvents(events) {
   fs.writeFileSync(EVENTS_FILE, JSON.stringify(events, null, 2));
 }
 
-// Add one new event and give it the next ID number.
+// Add one new event and give it a new ID number (never a reused one).
 // location and description are optional and saved as null when left out.
 // createdBy is the creator's username (for display). createdById is their
 // Discord user ID, which never changes, so permission checks use it.
 export function addCalendarEvent({ guildId, title, date, time, location, description, createdBy, createdById }) {  const events = getCalendarEvents();
-  const nextId = events.reduce((max, e) => Math.max(max, e.id), 0) + 1;
   const newEvent = {
-    id: nextId,
+    id: nextId("events", events),
     guildId: guildId ?? null,
     title,
     date,

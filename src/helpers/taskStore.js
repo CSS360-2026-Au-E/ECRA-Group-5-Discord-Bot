@@ -1,5 +1,7 @@
 import fs from "fs";
 import path from "path";
+import { nextId } from "./idCounter";
+import { DEFAULT_PRIORITY } from "./priority";
 
 // All tasks are saved in data/tasks.json
 const DATA_DIR = path.join(process.cwd(), "data");
@@ -53,22 +55,25 @@ export function saveTasks(tasks) {
   fs.writeFileSync(TASKS_FILE, JSON.stringify(tasks, null, 2));
 }
 
-// Add one new task and give it the next ID number
+// Add one new task and give it a new ID number (never a reused one)
 // createdBy is the creator's username (for display). createdById is their
 // Discord user ID, which never changes, so permission checks use it.
-export function addTask({ guildId, title, due, time, assigneeIds, createdBy, createdById }) {  const tasks = getTasks();
-  const nextId = tasks.reduce((max, t) => Math.max(max, t.id), 0) + 1;
+// priority is "high", "medium", or "low" and defaults to medium when left out.
+export function addTask({ guildId, title, due, time, assigneeIds, priority, createdBy, createdById }) {
+  const tasks = getTasks();
   const newTask = {
-    id: nextId,
+    id: nextId("tasks", tasks),
     guildId: guildId ?? null,
     title,
     due,
     time,
     assigneeIds,
+    priority: priority ?? DEFAULT_PRIORITY,
     createdBy,
     createdById: createdById ?? null,
     done: false,
-  };  tasks.push(newTask);
+  };
+  tasks.push(newTask);
   saveTasks(tasks);
   return newTask;
 }

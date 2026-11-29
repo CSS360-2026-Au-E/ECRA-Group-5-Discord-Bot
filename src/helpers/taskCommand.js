@@ -2,6 +2,7 @@ import { SlashCommandBuilder, userMention } from "discord.js";
 import * as cal from "./calendar";
 import { addTask, getTaskById, getTasks, setTaskDone, updateTask } from "./taskStore";
 import { canChangeTask, noPermissionReply } from "./permissions";
+import { PRIORITY_CHOICES, priorityLabel } from "./priority";
 
 // How many people one task can be assigned to.
 const MAX_ASSIGNEES = 5;
@@ -31,6 +32,12 @@ export const taskCommand = {
         )
         .addUserOption((o) =>
           o.setName("assignee").setDescription("Who the task is for").setRequired(true)
+        )
+        .addStringOption((o) =>
+          o
+            .setName("priority")
+            .setDescription("How urgent the task is (default: Medium)")
+            .addChoices(...PRIORITY_CHOICES)
         );
 
       // Extra optional assignees: assignee2, assignee3, ...
@@ -62,6 +69,9 @@ export const taskCommand = {
         .addStringOption((o) => o.setName("title").setDescription("New title"))
         .addStringOption((o) => o.setName("due").setDescription("New due date as YYYY-MM-DD"))
         .addStringOption((o) => o.setName("time").setDescription("New due time as HH:MM, 24-hour Pacific"))
+        .addStringOption((o) =>
+          o.setName("priority").setDescription("New priority").addChoices(...PRIORITY_CHOICES)
+        )
         .addUserOption((o) => o.setName("add_assignee").setDescription("Someone to add to the task"))
         .addUserOption((o) => o.setName("remove_assignee").setDescription("Someone to take off the task"))
     )
@@ -123,6 +133,7 @@ async function handleAdd(interaction) {
     due,
     time,
     assigneeIds,
+    priority: interaction.options.getString("priority"),
     createdBy: interaction.user.username,
     createdById: interaction.user.id,
   });
@@ -172,6 +183,9 @@ async function handleEdit(interaction) {
 
   const title = interaction.options.getString("title")?.trim();
   if (title) changes.title = title;
+
+  const priority = interaction.options.getString("priority");
+  if (priority) changes.priority = priority;
 
   const dateTimeResult = getDateTimeChanges(interaction);
   if (dateTimeResult.error) {
@@ -286,6 +300,7 @@ function taskDetails(task) {
   return (
     `**Title:** ${task.title}\n` +
     `**Due:** ${dueDateTime(task.due, task.time).toFormat("ccc, LLL d, yyyy 'at' h:mm a ZZZZ")}\n` +
+    `**Priority:** ${priorityLabel(task)}\n` +
     `**Assigned to:** ${task.assigneeIds.map((userId) => userMention(userId)).join(", ")}\n` +
     `**Task ID:** ${task.id}`
   );

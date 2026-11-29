@@ -2,7 +2,8 @@ import { SlashCommandBuilder } from "discord.js";
 import * as cal from "./calendar";
 import { getTasks } from "./taskStore";
 import { getCalendarEvents } from "./calendarStore";
-import { addReminder } from "../reminders/reminderStore";
+import { DateTime } from "luxon";
+import { addReminder, deleteReminder, getReminders } from "../reminders/reminderStore";
 
 export const reminderCommand = {
   data: new SlashCommandBuilder()
@@ -41,10 +42,28 @@ export const reminderCommand = {
             .setDescription("Reminder time, 24-hour Pacific time, HH:MM")
             .setRequired(true)
         )
+    )
+    .addSubcommand((sub) =>
+      sub.setName("list").setDescription("Show your pending reminders and their IDs")
+    )
+    .addSubcommand((sub) =>
+      sub
+        .setName("delete")
+        .setDescription("Cancel one of your reminders")
+        .addIntegerOption((o) =>
+          o
+            .setName("id")
+            .setDescription("Reminder ID, shown by /reminder add and /reminder list")
+            .setRequired(true)
+            .setMinValue(1)
+        )
     ),
 
   async execute(interaction) {
-    if (interaction.options.getSubcommand() !== "add") return;
+    const subcommand = interaction.options.getSubcommand();
+    if (subcommand === "list") return handleList(interaction);
+    if (subcommand === "delete") return handleDelete(interaction);
+    if (subcommand !== "add") return;
 
     const type = interaction.options.getString("type");
     const itemId = interaction.options.getInteger("item_id");
@@ -108,9 +127,58 @@ export const reminderCommand = {
     return interaction.reply(
       `⏰ **Reminder created!**\n` +
         `**For:** ${item.title} (${type} ID ${itemId})\n` +
-        `**When:** ${remindAt.toFormat("ccc, LLL dd, yyyy 'at' h:mm a")} PDT\n` +
+        `**When:** ${cal.formatTime(remindAt)}\n` +
         `**Reminder ID:** ${reminder.id}\n` +
         `I'll notify you when it's due.`
     );
   },
 };
+
+// The reminders one user still has waiting in one server, soonest first
+// (issue #63). Sent and skipped reminders are left out.
+export function pendingRemindersFor(reminders, userId, guildId) {
+  return reminders
+    .filter((r) => !r.sent && r.createdBy === userId && r.guildId === guildId)
+    .sort((a, b) => new Date(a.remindAt) - new Date(b.remindAt));
+}
+
+// /reminder list
+// Only the person who ran it sees the reply, since reminders are personal.
+async function handleList(interaction) {
+  const pending = pendingRemindersFor(getReminders(), interaction.user.id, interaction.guildId);
+  if (pending.length === 0) {
+    return interaction.reply({
+      content: "📭 You have no pending reminders. Add one with /reminder add.",
+      ephemeral: true,
+    });
+  }
+
+  const lines = pending.slice(0, 15).map((r) => {
+    const when = cal.formatTime(DateTime.fromISO(r.remindAt));
+    return `**ID ${r.id}** · ${when} · ${r.type} ${r.itemId}: ${r.title}`;
+  });
+  const more = pending.length > 15 ? `\n…and ${pending.length - 15} more` : "";
+  return interaction.reply({
+    content: `⏰ **Your pending reminders**\n${lines.join("\n")}${more}`,
+    ephemeral: true,
+  });
+}
+
+// /reminder delete
+// Cancels a reminder before it is sent. Only the person who created it can,
+// since reminders are private DMs (issue #64).
+async function handleDelete(interaction) {
+  const id = interaction.options.getInteger("id");
+  const reminder = getReminders().find((r) => r.id === id && r.guildId === interaction.guildId);
+  const privately = (content) => interaction.reply({ content, ephemeral: true });
+
+  if (!reminder) return privately(`I couldn't find reminder ID ${id}.`);
+  if (reminder.createdBy !== interaction.user.id) {
+    return privately("🚫 You can only cancel your own reminders.");
+  }
+  if (reminder.skipped) return privately("That reminder was already cancelled.");
+  if (reminder.sent) return privately("That reminder was already sent.");
+
+  deleteReminder(id);
+  return privately(`🗑️ Reminder cancelled: ${reminder.title} (reminder ID ${id})`);
+}
