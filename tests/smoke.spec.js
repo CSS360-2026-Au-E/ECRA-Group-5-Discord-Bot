@@ -376,6 +376,20 @@ describe("Smoke test: core bot features", function () {
     expect(readJson("reminders.json")[0]).to.include({ type: "task", itemId: 1, sent: false });
   });
 
+  it("/reminder add shows PST for a winter date and PDT for a summer date (#42)", async () => {
+    const winter = textOf(
+      await run("reminder", "add", { type: "task", item_id: 1, date: `${nextYear}-01-15`, time: "09:00" })
+    );
+    expect(winter).to.include(`Jan 15, ${nextYear} at 9:00 AM PST`);
+    expect(winter).to.not.include("PDT");
+
+    const summer = textOf(
+      await run("reminder", "add", { type: "task", item_id: 1, date: `${nextYear}-07-15`, time: "09:00" })
+    );
+    expect(summer).to.include(`Jul 15, ${nextYear} at 9:00 AM PDT`);
+    expect(summer).to.not.include("PST");
+  });
+
   it("/reminder add refuses an item that does not exist", async () => {
     const bad = await run("reminder", "add", { type: "event", item_id: 99, date: reminderDate, time: "09:00" });
     expect(bad.ephemeral).to.equal(true);

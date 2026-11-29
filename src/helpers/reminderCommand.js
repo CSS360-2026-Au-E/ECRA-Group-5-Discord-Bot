@@ -108,7 +108,7 @@ export const reminderCommand = {
     return interaction.reply(
       `⏰ **Reminder created!**\n` +
         `**For:** ${item.title} (${type} ID ${itemId})\n` +
-        `**When:** ${remindAt.toFormat("ccc, LLL dd, yyyy 'at' h:mm a")} PDT\n` +
+        `**When:** ${cal.formatTime(remindAt)}\n` +
         `**Reminder ID:** ${reminder.id}\n` +
         `I'll notify you when it's due.`
     );
