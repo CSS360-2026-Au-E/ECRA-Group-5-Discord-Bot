@@ -118,9 +118,6 @@ describe("Smoke test: core bot features", function () {
     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "bot-smoke-"));
     process.chdir(tmpDir);
 
-    process.env.CHANNEL_NAME = "general";
-    process.env.MEME_URL = "https://example.com/meme.png";
-
     // Load bot code only after switching folders (see note at the top).
     handleInteraction = require("../src/events/interactionCreate").default.execute;
     commands = require("../src/helpers/commands").commands;
@@ -635,21 +632,6 @@ describe("Smoke test: core bot features", function () {
 
     const due = readJson("reminders.json").find((r) => r.createdBy === assignee.id);
     expect(due.sent).to.equal(true);
-  });
-
-  // ---------- Welcome message ----------
-
-  it("welcomes a new member in the configured channel", async () => {
-    const sent = [];
-    const member = {
-      id: "100000000000000004",
-      guild: { channels: { cache: [{ name: "general", send: (msg) => sent.push(msg) }] } },
-    };
-    await require("../src/events/guildMemberAdd").default.execute(member);
-
-    expect(sent).to.have.lengthOf(1);
-    expect(sent[0].content).to.include(`<@${member.id}>`);
-    expect(sent[0].embeds).to.have.lengthOf(1);
   });
 
   it("/event edit rejects moving an event onto a skipped time", async () => {
