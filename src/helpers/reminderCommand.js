@@ -4,6 +4,7 @@ import { getTasks } from "./taskStore";
 import { getCalendarEvents } from "./calendarStore";
 import { DateTime } from "luxon";
 import { addReminder, deleteReminder, getReminders } from "../reminders/reminderStore";
+import { paginate, pageButtons, pageFooter } from "./pagination";
 
 export const reminderCommand = {
   data: new SlashCommandBuilder()
@@ -149,24 +150,35 @@ export function pendingRemindersFor(reminders, userId, guildId) {
 
 // /reminder list
 // Only the person who ran it sees the reply, since reminders are personal.
+// Long lists are split into pages with Previous and Next buttons (issue #77).
 async function handleList(interaction) {
-  const pending = pendingRemindersFor(getReminders(), interaction.user.id, interaction.guildId);
+  return interaction.reply({
+    ...reminderListPage(interaction.guildId, interaction.user.id, 1),
+    ephemeral: true,
+  });
+}
+
+// One page of a user's pending reminders, soonest first, with its page buttons.
+export function reminderListPage(guildId, userId, page) {
+  const pending = pendingRemindersFor(getReminders(), userId, guildId);
   if (pending.length === 0) {
-    return interaction.reply({
+    return {
       content: "📭 You have no pending reminders. Add one with /reminder add.",
-      ephemeral: true,
-    });
+      components: [],
+    };
   }
 
-  const lines = pending.slice(0, 15).map((r) => {
+  const shown = paginate(pending, page);
+  const lines = shown.items.map((r) => {
     const when = cal.formatTime(DateTime.fromISO(r.remindAt));
     return `**ID ${r.id}** · ${when} · ${r.type} ${r.itemId}: ${r.title}`;
   });
-  const more = pending.length > 15 ? `\n…and ${pending.length - 15} more` : "";
-  return interaction.reply({
-    content: `⏰ **Your pending reminders**\n${lines.join("\n")}${more}`,
-    ephemeral: true,
-  });
+  return {
+    content:
+      `⏰ **Your pending reminders**\n${lines.join("\n")}\n` +
+      pageFooter(shown.page, shown.totalPages, pending.length),
+    components: pageButtons("reminder", shown.page, shown.totalPages, userId),
+  };
 }
 
 // /reminder delete
