@@ -1,4 +1,10 @@
-import { SlashCommandBuilder } from "discord.js";
+import {
+  ActionRowBuilder,
+  ModalBuilder,
+  SlashCommandBuilder,
+  TextInputBuilder,
+  TextInputStyle,
+} from "discord.js";
 import * as cal from "./calendar";
 import {
   addCalendarEvent,
@@ -22,6 +28,9 @@ const repeatChoices = Object.entries(REPEAT_OPTIONS).map(([value, name]) => ({ n
 // /event delete id:3
 // /event list
 // /event who id:3   -> who RSVP'd going, maybe, or can't make it
+// /event form                      -> pop-up form to add an event (issue #78)
+// /event form repeat:weekly        -> form for a repeating event
+// /event form id:3                 -> pop-up form to edit event 3, filled in with its details
 export const eventCommand = {
   data: new SlashCommandBuilder()
     .setName("event")
@@ -90,6 +99,23 @@ export const eventCommand = {
     )
     .addSubcommand((sub) =>
       sub
+        .setName("form")
+        .setDescription("Add or edit an event with a pop-up form")
+        .addIntegerOption((o) =>
+          o.setName("id").setDescription("Event ID to edit (leave blank to add a new event)")
+        )
+        .addStringOption((o) =>
+          o
+            .setName("repeat")
+            .setDescription("Make it repeat (optional), or Don't repeat when editing")
+            .addChoices(...repeatChoices, { name: "Don't repeat", value: "none" })
+        )
+        .addStringOption((o) =>
+          o.setName("until").setDescription('Last date it repeats, YYYY-MM-DD, or "none" (optional)')
+        )
+    )
+    .addSubcommand((sub) =>
+      sub
         .setName("who")
         .setDescription("See who's going to an event (RSVP by reacting ✅ 🤔 ❌)")
         .addIntegerOption((o) =>
@@ -109,6 +135,8 @@ export const eventCommand = {
         return handleList(interaction);
       case "who":
         return handleWho(interaction);
+      case "form":
+        return handleForm(interaction);
     }
   },
 };
@@ -377,4 +405,191 @@ function checkRepeat(date, repeat, until) {
     return `The until date (${until}) can't be before the event's first date (${date}).`;
   }
   return null;
+}
+
+// ---------------------------------------------------------------------------
+// /event form: add or edit an event through a pop-up form (issue #78)
+// ---------------------------------------------------------------------------
+
+// The longest text each form box accepts, so the bot's reply stays well
+// under Discord's 2,000-character limit.
+export const FORM_LIMITS = { title: 100, date: 10, time: 5, location: 100, description: 1000 };
+
+// The id saved on the form, for example "eventform:new:weekly:2027-03-15"
+// or "eventform:3:-:-". A form has room for only 5 text boxes, so the repeat
+// choice from the slash command travels in this id instead of a 6th box.
+export function eventFormId(eventId, repeat, until) {
+  return `eventform:${eventId ?? "new"}:${repeat ?? "-"}:${until ?? "-"}`;
+}
+
+// Reads a form id back into its parts, or returns null if it isn't one.
+export function parseEventFormId(customId) {
+  const parts = String(customId).split(":");
+  if (parts.length !== 4 || parts[0] !== "eventform") return null;
+  const id = parts[1] === "new" ? null : Number(parts[1]);
+  if (id !== null && !Number.isInteger(id)) return null;
+  return {
+    eventId: id,
+    repeat: parts[2] === "-" ? null : parts[2],
+    until: parts[3] === "-" ? null : parts[3],
+  };
+}
+
+// The pop-up form. With an event, every box starts filled in with its details.
+export function buildEventForm(event, { repeat = null, until = null } = {}) {
+  const box = (id, label, style, required, placeholder, value) => {
+    const input = new TextInputBuilder()
+      .setCustomId(id)
+      .setLabel(label)
+      .setStyle(style)
+      .setRequired(required)
+      .setMaxLength(FORM_LIMITS[id])
+      .setPlaceholder(placeholder);
+    if (value) input.setValue(String(value));
+    return new ActionRowBuilder().addComponents(input);
+  };
+
+  return new ModalBuilder()
+    .setCustomId(eventFormId(event?.id, repeat, until))
+    .setTitle(event ? `Edit event ${event.id}` : "New event")
+    .addComponents(
+      box("title", "Title", TextInputStyle.Short, true, "Team meeting", event?.title),
+      box("date", "Date (YYYY-MM-DD)", TextInputStyle.Short, true, "2026-12-10", event?.date),
+      box("time", "Time (24-hour HH:MM, Pacific)", TextInputStyle.Short, true, "15:00", event?.time),
+      box("location", "Location (optional)", TextInputStyle.Short, false, "Library", event?.location),
+      box(
+        "description",
+        "Description (optional)",
+        TextInputStyle.Paragraph,
+        false,
+        "Sprint review",
+        event?.description
+      )
+    );
+}
+
+// /event form
+// Opens the form. When editing, it first checks the event exists and that
+// this user is allowed to change it, so nobody fills out a form for nothing.
+async function handleForm(interaction) {
+  const id = interaction.options.getInteger("id");
+  const repeat = interaction.options.getString("repeat") ?? null;
+  const until = optionalText(interaction, "until") ?? null;
+
+  if (until && until.toLowerCase() !== "none" && !cal.isValidDate(until)) {
+    return interaction.reply({
+      content: `"${until}" is not a valid until date. Use YYYY-MM-DD, e.g. 2027-03-15.`,
+      ephemeral: true,
+    });
+  }
+
+  let event = null;
+  if (id !== null) {
+    event = getCalendarEventById(id, interaction.guildId);
+    if (!event) {
+      return interaction.reply({ content: `There is no event with ID ${id}.`, ephemeral: true });
+    }
+    if (!canChangeEvent(event, interaction)) {
+      return interaction.reply(noPermissionReply("edit", "event"));
+    }
+  }
+
+  return interaction.showModal(
+    buildEventForm(event, { repeat, until: until ? until.toLowerCase() : null })
+  );
+}
+
+// Reads and checks what the user typed into the form.
+// Returns { error } with a message, or { values } with the cleaned-up values.
+export function readEventForm(fields) {
+  const text = (id) => (fields.getTextInputValue(id) ?? "").trim();
+  const title = text("title");
+  const date = text("date");
+  const timeText = text("time");
+
+  if (!title) return { error: "The event needs a title." };
+  if (!cal.isValidDate(date)) {
+    return { error: `"${date}" is not a valid date. Use YYYY-MM-DD, e.g. 2026-10-30.` };
+  }
+  const time = cal.normalizeTime(timeText);
+  if (!time) return { error: "That is not a valid time. Use 24-hour HH:MM, e.g. 15:00." };
+  const skipped = cal.skippedTimeError(date, time);
+  if (skipped) return { error: skipped };
+
+  return {
+    values: {
+      title,
+      date,
+      time,
+      location: text("location") || null,
+      description: text("description") || null,
+    },
+  };
+}
+
+// Runs when someone presses Submit on the event form.
+export async function handleEventFormSubmit(interaction) {
+  const form = parseEventFormId(interaction.customId);
+  if (!form) return;
+
+  const privately = (content) => interaction.reply({ content, ephemeral: true });
+  const { error, values } = readEventForm(interaction.fields);
+  if (error) return privately(`${error}\nNothing was saved. Run /event form again to try again.`);
+
+  // "none" means: stop repeating (repeat) or repeat forever (until)
+  const repeatChoice = form.repeat === "none" ? null : form.repeat;
+  const untilChoice = form.until === "none" ? null : form.until;
+
+  // Adding a new event
+  if (form.eventId === null) {
+    const repeatError = checkRepeat(values.date, repeatChoice, repeatChoice ? untilChoice : null);
+    if (repeatError) return privately(repeatError);
+
+    const saved = addCalendarEvent({
+      guildId: interaction.guildId,
+      ...values,
+      repeat: repeatChoice,
+      until: repeatChoice ? untilChoice : null,
+      createdBy: interaction.user.username,
+      createdById: interaction.user.id,
+    });
+    await interaction.reply({
+      content: `📅 **Event added!**\n${eventDetails(saved)}\n${RSVP_HINT}`,
+      allowedMentions: { parse: [] },
+    });
+    await addRsvpReactions(interaction, saved);
+    return;
+  }
+
+  // Editing an event: check again, in case it was deleted while the form was open
+  const event = getCalendarEventById(form.eventId, interaction.guildId);
+  if (!event) return privately(`There is no event with ID ${form.eventId}.`);
+  if (!canChangeEvent(event, interaction)) {
+    return interaction.reply(noPermissionReply("edit", "event"));
+  }
+
+  const changes = { ...values };
+  if (form.repeat !== null) changes.repeat = repeatChoice;
+  if (form.until !== null) changes.until = untilChoice;
+  const finalRepeat = changes.repeat !== undefined ? changes.repeat : event.repeat ?? null;
+  if (finalRepeat === null) changes.until = null;
+  const finalUntil = changes.until !== undefined ? changes.until : event.until ?? null;
+
+  const repeatError = checkRepeat(values.date, finalRepeat, finalUntil);
+  if (repeatError) return privately(repeatError);
+
+  // Only list the boxes the user actually changed. Clearing the location or
+  // description box removes it.
+  const changedFields = Object.keys(changes).filter(
+    (key) => (changes[key] ?? null) !== (event[key] ?? null)
+  );
+  if (changedFields.length === 0) {
+    return privately("Nothing changed, so the event was left as it was.");
+  }
+
+  const updated = updateCalendarEvent(event.id, changes);
+  return interaction.reply({
+    content: `✏️ **Event updated!** Changed: ${changedFields.join(", ")}\n${eventDetails(updated)}`,
+    allowedMentions: { parse: [] },
+  });
 }
