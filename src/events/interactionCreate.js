@@ -5,7 +5,35 @@ import {
   handleReminderDeleteSelect,
   handleReminderModalSubmit,
   handleReminderIdModalSubmit,
+  reminderListPage,
 } from "../helpers/reminderCommand";
+import { parsePageButtonId } from "../helpers/pagination";
+import { taskListPage } from "../helpers/taskCommand";
+
+// Builds the page a Previous/Next button asks for.
+const listPages = {
+  task: taskListPage,
+  reminder: reminderListPage,
+};
+
+async function handlePageButton(interaction) {
+  const button = parsePageButtonId(interaction.customId);
+  if (!button || !listPages[button.list]) return;
+
+  if (button.userId !== interaction.user.id) {
+    return interaction.reply({
+      content: "Only the person who ran this command can change its page.",
+      ephemeral: true,
+    });
+  }
+
+  const page = listPages[button.list](
+    interaction.guildId,
+    interaction.user.id,
+    button.page
+  );
+  return interaction.update(page);
+}
 
 // Runs whenever someone interacts with the bot.
 const event = {
@@ -13,6 +41,15 @@ const event = {
 
   async execute(interaction) {
     try {
+      // Pagination buttons
+      if (
+        interaction.isButton?.() &&
+        interaction.customId.startsWith("page:")
+      ) {
+        await handlePageButton(interaction);
+        return;
+      }
+
       // Slash commands
       if (interaction.isChatInputCommand()) {
         const command = commands.find(
@@ -27,7 +64,7 @@ const event = {
 
       // Enter ID button
       if (
-        interaction.isButton() &&
+        interaction.isButton?.() &&
         interaction.customId.startsWith("reminder_enter_id:")
       ) {
         await handleReminderEnterId(interaction);

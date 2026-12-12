@@ -3,6 +3,7 @@ import * as cal from "./calendar";
 import { addTask, getTaskById, getTasks, setTaskDone, updateTask } from "./taskStore";
 import { canChangeTask, noPermissionReply } from "./permissions";
 import { PRIORITY_CHOICES, priorityLabel, priorityRank } from "./priority";
+import { paginate, pageButtons, pageFooter } from "./pagination";
 
 // How many people one task can be assigned to.
 const MAX_ASSIGNEES = 5;
@@ -333,22 +334,32 @@ export function tasksAssignedTo(tasks, userId) {
 
 // /task list
 // Only the person who ran it sees the reply, since it is their own list.
+// Long lists are split into pages with Previous and Next buttons (issue #77).
 async function handleList(interaction) {
-  const mine = tasksAssignedTo(getTasks(interaction.guildId), interaction.user.id);
+  return interaction.reply({
+    ...taskListPage(interaction.guildId, interaction.user.id, 1),
+    ephemeral: true,
+  });
+}
+
+// One page of a user's task list, with its page buttons.
+// The sorting from tasksAssignedTo (open first, then priority, then due date)
+// stays the same on every page.
+export function taskListPage(guildId, userId, page) {
+  const mine = tasksAssignedTo(getTasks(guildId), userId);
   if (mine.length === 0) {
-    return interaction.reply({
-      content: "📭 You have no tasks assigned to you.",
-      ephemeral: true,
-    });
+    return { content: "📭 You have no tasks assigned to you.", components: [] };
   }
 
-  const lines = mine.slice(0, 15).map((t) => {
+  const shown = paginate(mine, page);
+  const lines = shown.items.map((t) => {
     const due = dueDateTime(t.due, t.time).toFormat("ccc, LLL d 'at' h:mm a");
     return `${t.done ? "✅" : "⬜"} **ID ${t.id}** · ${priorityLabel(t)} · due ${due} · ${t.title}`;
   });
-  const more = mine.length > 15 ? `\n…and ${mine.length - 15} more` : "";
-  return interaction.reply({
-    content: `📋 **Tasks assigned to you**\n${lines.join("\n")}${more}`,
-    ephemeral: true,
-  });
+  return {
+    content:
+      `📋 **Tasks assigned to you**\n${lines.join("\n")}\n` +
+      pageFooter(shown.page, shown.totalPages, mine.length),
+    components: pageButtons("task", shown.page, shown.totalPages, userId),
+  };
 }
