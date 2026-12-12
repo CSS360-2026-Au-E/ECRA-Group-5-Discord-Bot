@@ -1,4 +1,3 @@
-ARCHITECTURE.md file
 ## Activity Diagrams: Calendar Events (Hakan)
 
 These activity diagrams show the step-by-step flow when a user runs `/event add` and `/event edit`, including each decision the bot makes.
@@ -53,7 +52,6 @@ flowchart LR
     Devs["Bot Developers"]
 
     Discord["Discord Platform"]
-    ImageHost["External Image Host"]
 
     Codespaces["GitHub Codespaces"]
     GitHub["GitHub Repository"]
@@ -66,28 +64,26 @@ flowchart LR
     end
 
     Members -->|"Slash commands; server joins"| Discord
-    Discord -->|"Command replies; welcome messages; reminder DMs"| Members
+    Discord -->|"Command replies; reminder DMs"| Members
 
     Admins -->|"Invite bot; grant permissions"| Discord
 
-    Discord -->|"Gateway WebSocket: ready, interactionCreate, guildMemberAdd"| Bot
-    Bot -->|"REST: register slash commands; interaction replies; welcome embeds; fetch users; reminder DMs"| Discord
-
-    Discord -.->|"Clients fetch MEME_URL image"| ImageHost
+    Discord -->|"Gateway WebSocket: ready, interactionCreate"| Bot
+    Bot -->|"REST: register slash commands; interaction replies; fetch users; reminder DMs"| Discord
 
     Devs -.->|"Write code; configure .env; run npm commands"| Codespaces
     Codespaces -.->|"Develop and push source code"| GitHub
     Codespaces -.->|"Run bot during development"| Bot
 
     GitHub -.->|"Push to release branch triggers workflow"| Actions
-    Actions -.->|"Build node:18 Docker image; publish memebot:latest"| Hub
+    Actions -.->|"Build node:18 Docker image; publish calendar-task-bot:latest"| Hub
     Hub -.->|"Docker image pulled by host"| Host
     Host -.->|"Run bot container"| Bot
 
     classDef system fill:#dbeafe,stroke:#2563eb,stroke-width:2px,color:#1e3a8a
     classDef external fill:#f3f4f6,stroke:#6b7280,color:#111827
     class Bot system
-    class Members,Admins,Devs,Discord,ImageHost,Codespaces,GitHub,Actions,Hub,Host external
+    class Members,Admins,Devs,Discord,Codespaces,GitHub,Actions,Hub,Host external
 ```
 
 **Legend:** Solid arrows represent runtime interactions. Dotted arrows represent build-time, deployment, or indirect interactions. Arrowheads indicate the direction of data or control flow.
@@ -96,7 +92,7 @@ flowchart LR
 
 The System Context Diagram illustrates how the **Calendar & Tasks Discord Bot** interacts with external users, services, and development infrastructure. The bot is represented as a single system within its boundary, focusing on external interactions rather than internal implementation.
 
-At runtime, **Discord serves as the primary communication interface** between server members and the bot. Users submit slash commands through Discord, which forwards interactions to the bot using Gateway events. The bot communicates through Discord's REST API to display calendars, manage events and tasks, send automated reminders, and welcome new members. Welcome messages include an image URL that Discord clients retrieve from an external image host.
+At runtime, **Discord serves as the primary communication interface** between server members and the bot. Users submit slash commands through Discord, which forwards interactions to the bot using Gateway events. The bot communicates through Discord's REST API to display calendars, manage events and tasks, and send automated reminders.
 
 The diagram also illustrates the **development and deployment process**, including GitHub Codespaces, GitHub Actions, Docker Hub, and the Docker host. **Solid arrows** represent runtime interactions, while **dotted arrows** represent development, deployment, or indirect interactions.
 
@@ -164,7 +160,7 @@ This diagram shows how users and the system interact with the Calendar & Task Bo
 
 ## Class Diagram: Bot Structure (Sarah)
 
-This diagram shows how the bot's command modules, storage modules, and data records connect. The bot uses JavaScript modules and plain objects instead of declared classes. `CalendarEvent`, `Task`, and `Reminder` represent objects saved as JSON in `data/`. `Commands` represents the five command modules, and `EventHandlers` represents the three event modules in `src/events/`. The other boxes represent ES modules.
+This diagram shows how the bot's command modules, storage modules, and data records connect. The bot uses JavaScript modules and plain objects instead of declared classes. `CalendarEvent`, `Task`, and `Reminder` represent objects saved as JSON in `data/`. `Commands` represents the five command modules, and `EventHandlers` represents the four event modules in `src/events/`. The other boxes represent ES modules.
 
 ```mermaid
 classDiagram
@@ -173,7 +169,6 @@ classDiagram
     class EventHandlers {
         +ready
         +interactionCreate
-        +guildMemberAdd
     }
 
     class Commands {

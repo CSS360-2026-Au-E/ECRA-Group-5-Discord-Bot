@@ -1,17 +1,21 @@
 import { commands } from "../helpers/commands";
+import {
+  handleReminderEnterId,
+  handleReminderItemSelect,
+  handleReminderDeleteSelect,
+  handleReminderModalSubmit,
+  handleReminderIdModalSubmit,
+  reminderListPage,
+} from "../helpers/reminderCommand";
 import { parsePageButtonId } from "../helpers/pagination";
 import { taskListPage } from "../helpers/taskCommand";
-import { reminderListPage } from "../helpers/reminderCommand";
 
-// Builds the page a Previous/Next button asks for (issue #77).
+// Builds the page a Previous/Next button asks for.
 const listPages = {
   task: taskListPage,
   reminder: reminderListPage,
 };
 
-// Runs when someone clicks Previous or Next under /task list or /reminder list.
-// Each list turns its own pages, and only the person who ran the command can
-// turn them.
 async function handlePageButton(interaction) {
   const button = parsePageButtonId(interaction.customId);
   if (!button || !listPages[button.list]) return;
@@ -23,32 +27,92 @@ async function handlePageButton(interaction) {
     });
   }
 
-  const page = listPages[button.list](interaction.guildId, interaction.user.id, button.page);
+  const page = listPages[button.list](
+    interaction.guildId,
+    interaction.user.id,
+    button.page
+  );
   return interaction.update(page);
 }
 
-// Runs whenever someone uses a slash command, and passes it to the
-// matching command in helpers/commands.js.
+// Runs whenever someone interacts with the bot.
 const event = {
   name: "interactionCreate",
+
   async execute(interaction) {
     try {
-      if (interaction.isButton?.()) {
+      // Pagination buttons
+      if (
+        interaction.isButton?.() &&
+        interaction.customId.startsWith("page:")
+      ) {
         await handlePageButton(interaction);
         return;
       }
-      if (!interaction.isChatInputCommand()) return;
 
-      const command = commands.find(
-        (c) => c.data.name === interaction.commandName
-      );
-      if (!command) return;
+      // Slash commands
+      if (interaction.isChatInputCommand()) {
+        const command = commands.find(
+          (c) => c.data.name === interaction.commandName
+        );
 
-      await command.execute(interaction);
+        if (!command) return;
+
+        await command.execute(interaction);
+        return;
+      }
+
+      // Enter ID button
+      if (
+        interaction.isButton?.() &&
+        interaction.customId.startsWith("reminder_enter_id:")
+      ) {
+        await handleReminderEnterId(interaction);
+        return;
+      }
+
+      // Task/event dropdown selection
+      if (
+        interaction.isStringSelectMenu() &&
+        interaction.customId.startsWith("reminder_item:")
+      ) {
+        await handleReminderItemSelect(interaction);
+        return;
+      }
+
+      // Reminder deletion dropdown
+      if (
+        interaction.isStringSelectMenu() &&
+        interaction.customId.startsWith("reminder_delete:")
+      ) {
+        await handleReminderDeleteSelect(interaction);
+        return;
+      }
+
+      // Reminder ID form submission
+      if (
+        interaction.isModalSubmit() &&
+        interaction.customId.startsWith("reminder_id_modal:")
+      ) {
+        await handleReminderIdModalSubmit(interaction);
+        return;
+      }
+
+      // Reminder date/time form submission
+      if (
+        interaction.isModalSubmit() &&
+        interaction.customId.startsWith("reminder_modal:")
+      ) {
+        await handleReminderModalSubmit(interaction);
+      }
     } catch (err) {
       console.error(err);
-      // Only the person who ran the command sees this.
-      const message = { content: err.message, ephemeral: true };
+
+      const message = {
+        content: err.message || "Something went wrong.",
+        ephemeral: true,
+      };
+
       if (interaction.replied || interaction.deferred) {
         await interaction.followUp(message);
       } else {

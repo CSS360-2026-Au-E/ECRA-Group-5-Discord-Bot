@@ -80,7 +80,7 @@ Examples:
 ## Running the bot
 
 1. Install packages: `npm install`
-2. Copy `.env-sample` to `.env` and fill in `TOKEN` (your bot token from the Discord Developer Portal), `MEME_URL`, and `CHANNEL_NAME`.
+2. Copy `.env-sample` to `.env` and fill in `TOKEN` (your bot token from the Discord Developer Portal).
 3. Start the bot: `npm start`
 
 The bot needs the **Add Reactions** permission for RSVPs. **Manage Messages** is optional; it lets the bot remove a person's old RSVP reaction when they pick a different one.
