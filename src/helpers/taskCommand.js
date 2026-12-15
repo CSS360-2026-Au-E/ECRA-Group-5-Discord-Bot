@@ -1,8 +1,17 @@
-import { SlashCommandBuilder, userMention } from "discord.js";
+import {
+  LabelBuilder,
+  ModalBuilder,
+  SlashCommandBuilder,
+  StringSelectMenuBuilder,
+  TextInputBuilder,
+  TextInputStyle,
+  UserSelectMenuBuilder,
+  userMention,
+} from "discord.js";
 import * as cal from "./calendar";
 import { addTask, getTaskById, getTasks, setTaskDone, updateTask } from "./taskStore";
 import { canChangeTask, noPermissionReply } from "./permissions";
-import { PRIORITY_CHOICES, priorityLabel, priorityRank } from "./priority";
+import { DEFAULT_PRIORITY, PRIORITY_CHOICES, priorityLabel, priorityRank } from "./priority";
 import { paginate, pageButtons, pageFooter } from "./pagination";
 
 // How many people one task can be assigned to.
@@ -14,6 +23,8 @@ const MAX_ASSIGNEES = 5;
 // /task complete id:4 undo:true
 // /task edit id:4 due:2026-11-06 add_assignee:@Cam
 // /task list
+// /task form          -> pop-up form to add a task (issue #79)
+// /task form id:4     -> pop-up form to edit task 4, filled in with its details
 export const taskCommand = {
   data: new SlashCommandBuilder()
     .setName("task")
@@ -78,6 +89,14 @@ export const taskCommand = {
     )
     .addSubcommand((sub) =>
       sub.setName("list").setDescription("Show the tasks assigned to you")
+    )
+    .addSubcommand((sub) =>
+      sub
+        .setName("form")
+        .setDescription("Add or edit a task with a pop-up form")
+        .addIntegerOption((o) =>
+          o.setName("id").setDescription("Task ID to edit (leave blank to add a new task)")
+        )
     ),
 
   async execute(interaction) {
@@ -90,6 +109,8 @@ export const taskCommand = {
         return handleEdit(interaction);
       case "list":
         return handleList(interaction);
+      case "form":
+        return handleForm(interaction);
     }
   },
 };
@@ -362,4 +383,183 @@ export function taskListPage(guildId, userId, page) {
       pageFooter(shown.page, shown.totalPages, mine.length),
     components: pageButtons("task", shown.page, shown.totalPages, userId),
   };
+}
+
+// ---------------------------------------------------------------------------
+// /task form: add or edit a task through a pop-up form (issue #79)
+// ---------------------------------------------------------------------------
+
+// The longest text each text box accepts.
+export const TASK_FORM_LIMITS = { title: 100, due: 10, time: 5 };
+
+// The id saved on the form: "taskform:new" or "taskform:4"
+export function taskFormId(taskId) {
+  return `taskform:${taskId ?? "new"}`;
+}
+
+// Reads a form id back into the task ID (null for a new task),
+// or returns undefined if it isn't a task form id.
+export function parseTaskFormId(customId) {
+  const parts = String(customId).split(":");
+  if (parts.length !== 2 || parts[0] !== "taskform") return undefined;
+  if (parts[1] === "new") return null;
+  const id = Number(parts[1]);
+  return Number.isInteger(id) ? id : undefined;
+}
+
+// The pop-up form. A form holds at most 5 fields, which is exactly what a
+// task needs: title, due date, due time, priority (dropdown) and assignees
+// (member picker). When editing, every field starts filled in.
+export function buildTaskForm(task) {
+  const textBox = (id, label, placeholder, value) => {
+    const input = new TextInputBuilder()
+      .setCustomId(id)
+      .setStyle(TextInputStyle.Short)
+      .setRequired(true)
+      .setMaxLength(TASK_FORM_LIMITS[id])
+      .setPlaceholder(placeholder);
+    if (value) input.setValue(String(value));
+    return new LabelBuilder().setLabel(label).setTextInputComponent(input);
+  };
+
+  const currentPriority = task?.priority ?? DEFAULT_PRIORITY;
+  const priority = new StringSelectMenuBuilder()
+    .setCustomId("priority")
+    .setRequired(true)
+    .addOptions(
+      PRIORITY_CHOICES.map((choice) => ({
+        label: choice.name,
+        value: choice.value,
+        default: choice.value === currentPriority,
+      }))
+    );
+
+  const assignees = new UserSelectMenuBuilder()
+    .setCustomId("assignees")
+    .setRequired(true)
+    .setMinValues(1)
+    .setMaxValues(MAX_ASSIGNEES)
+    .setPlaceholder("Pick who the task is for");
+  if (task?.assigneeIds?.length) assignees.setDefaultUsers(task.assigneeIds);
+
+  return new ModalBuilder()
+    .setCustomId(taskFormId(task?.id))
+    .setTitle(task ? `Edit task ${task.id}` : "New task")
+    .addLabelComponents(
+      textBox("title", "Title", "Write sprint report", task?.title),
+      textBox("due", "Due date (YYYY-MM-DD)", "2026-12-20", task?.due),
+      textBox("time", "Due time (24-hour HH:MM, Pacific)", "17:00", task?.time),
+      new LabelBuilder()
+        .setLabel("Priority")
+        .setStringSelectMenuComponent(priority),
+      new LabelBuilder()
+        .setLabel(`Assignees (up to ${MAX_ASSIGNEES})`)
+        .setUserSelectMenuComponent(assignees)
+    );
+}
+
+// /task form
+// Opens the form. When editing, it first checks the task exists and that
+// this user is allowed to change it, so nobody fills out a form for nothing.
+async function handleForm(interaction) {
+  const id = interaction.options.getInteger("id");
+
+  let task = null;
+  if (id !== null) {
+    task = getTaskById(id, interaction.guildId);
+    if (!task) {
+      return interaction.reply({ content: `There is no task with ID ${id}.`, ephemeral: true });
+    }
+    if (!canChangeTask(task, interaction)) {
+      return interaction.reply(noPermissionReply("edit", "task"));
+    }
+  }
+
+  return interaction.showModal(buildTaskForm(task));
+}
+
+// Reads and checks what the user entered in the form.
+// Returns { error } with a message, or { values } with the cleaned-up values.
+export function readTaskForm(fields) {
+  const text = (id) => (fields.getTextInputValue(id) ?? "").trim();
+  const title = text("title");
+  const due = text("due");
+  const time = cal.normalizeTime(text("time"));
+
+  if (!title) return { error: "The task needs a title." };
+  if (!cal.isValidDate(due)) {
+    return { error: `"${due}" is not a valid date. Use YYYY-MM-DD, e.g. 2026-11-03.` };
+  }
+  if (!time) return { error: "That is not a valid time. Use 24-hour HH:MM, e.g. 17:00." };
+  const skipped = cal.skippedTimeError(due, time);
+  if (skipped) return { error: skipped };
+
+  const priority = fields.getStringSelectValues("priority")?.[0] ?? DEFAULT_PRIORITY;
+  if (!PRIORITY_CHOICES.some((choice) => choice.value === priority)) {
+    return { error: "Please pick High, Medium, or Low for the priority." };
+  }
+
+  const users = fields.getSelectedUsers("assignees");
+  const assigneeIds = users ? [...new Set(users.keys())] : [];
+  if (assigneeIds.length === 0) return { error: "A task needs at least one assignee." };
+  if (assigneeIds.length > MAX_ASSIGNEES) {
+    return { error: `A task can have at most ${MAX_ASSIGNEES} assignees.` };
+  }
+
+  return { values: { title, due, time, priority, assigneeIds } };
+}
+
+// Runs when someone presses Submit on the task form.
+export async function handleTaskFormSubmit(interaction) {
+  const taskId = parseTaskFormId(interaction.customId);
+  if (taskId === undefined) return;
+
+  const privately = (content) => interaction.reply({ content, ephemeral: true });
+  const { error, values } = readTaskForm(interaction.fields);
+  if (error) return privately(`${error}\nNothing was saved. Run /task form again to try again.`);
+
+  // Adding a new task: same rules as /task add
+  if (taskId === null) {
+    if (dueDateTime(values.due, values.time) < cal.now()) {
+      return privately("That due time has already passed.\nNothing was saved.");
+    }
+    const saved = addTask({
+      guildId: interaction.guildId,
+      ...values,
+      createdBy: interaction.user.username,
+      createdById: interaction.user.id,
+    });
+    return interaction.reply(`📝 **Task added!**\n${taskDetails(saved)}`);
+  }
+
+  // Editing a task: check again, in case it was deleted while the form was open
+  const task = getTaskById(taskId, interaction.guildId);
+  if (!task) return privately(`There is no task with ID ${taskId}.`);
+  if (!canChangeTask(task, interaction)) {
+    return interaction.reply(noPermissionReply("edit", "task"));
+  }
+
+  // Only list the fields the user actually changed
+  const same = (key) =>
+    key === "assigneeIds"
+      ? [...values.assigneeIds].sort().join() === [...(task.assigneeIds ?? [])].sort().join()
+      : values[key] === (task[key] ?? (key === "priority" ? DEFAULT_PRIORITY : null));
+  const changedFields = Object.keys(values).filter((key) => !same(key));
+  if (changedFields.length === 0) {
+    return privately("Nothing changed, so the task was left as it was.");
+  }
+
+  const changes = Object.fromEntries(changedFields.map((key) => [key, values[key]]));
+  const updated = updateTask(task.id, changes);
+
+  // Past due dates are allowed when editing, with a warning (same as /task edit)
+  let warning = "";
+  if ((changes.due || changes.time) && dueDateTime(updated.due, updated.time) < cal.now()) {
+    warning = "\n⚠️ The new due time has already passed.";
+  }
+
+  const names = changedFields.map((key) => (key === "assigneeIds" ? "assignees" : key));
+  return interaction.reply(
+    `✏️ **Task updated!** Changed: ${names.join(", ")}\n${taskDetails(updated)}${warning}`
+  );
 }

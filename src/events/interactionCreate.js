@@ -8,7 +8,7 @@ import {
   reminderListPage,
 } from "../helpers/reminderCommand";
 import { parsePageButtonId } from "../helpers/pagination";
-import { taskListPage } from "../helpers/taskCommand";
+import { taskListPage, handleTaskFormSubmit } from "../helpers/taskCommand";
 import { handleEventFormSubmit } from "../helpers/eventCommand";
 
 // Builds the page a Previous/Next button asks for.
@@ -57,6 +57,15 @@ const event = {
         interaction.customId.startsWith("eventform:")
       ) {
         await handleEventFormSubmit(interaction);
+        return;
+      }
+
+      // /task form pop-up submission (issue #79)
+      if (
+        interaction.isModalSubmit?.() &&
+        interaction.customId.startsWith("taskform:")
+      ) {
+        await handleTaskFormSubmit(interaction);
         return;
       }
 
