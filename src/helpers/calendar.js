@@ -1,11 +1,14 @@
 // calendar.js
-// The calendar itself: dates, days, months, and hours, all in Pacific time.
+// The calendar itself: dates, days, months, and hours. Everything is in Pacific
+// time unless a function is given another zone, like the one a user picked
+// with /timezone (issue #86).
 // Other parts of the bot (adding events, tasks, reminders) build on these.
 //
 // Requires Luxon: npm install luxon
 
 import { DateTime } from "luxon";
 import { priorityLabel } from "./priority";
+import { zoneLabel } from "./timeZoneStore";
 
 // "America/Los_Angeles" switches between PST (winter) and PDT (summer)
 // automatically, so times stay correct all year.
@@ -13,14 +16,14 @@ export const ZONE = "America/Los_Angeles";
 
 // ---------- Current time ----------
 
-// Right now, in Pacific time.
-export function now() {
-  return DateTime.now().setZone(ZONE);
+// Right now, in Pacific time (or another zone).
+export function now(zone = ZONE) {
+  return DateTime.now().setZone(zone);
 }
 
 // Today's date as "YYYY-MM-DD".
-export function today() {
-  return now().toISODate();
+export function today(zone = ZONE) {
+  return now(zone).toISODate();
 }
 
 // ---------- Dates ----------
@@ -32,9 +35,10 @@ export function isValidDate(dateStr) {
   return DateTime.fromISO(dateStr, { zone: ZONE }).isValid;
 }
 
-// Turn "2026-11-05" into a Pacific-time date (start of that day).
-export function toDate(dateStr) {
-  const day = DateTime.fromISO(dateStr, { zone: ZONE });
+// Turn "2026-11-05" into a Pacific-time date (start of that day),
+// or the start of that day in another zone.
+export function toDate(dateStr, zone = ZONE) {
+  const day = DateTime.fromISO(dateStr, { zone });
   if (!day.isValid) {
     throw new Error(`"${dateStr}" is not a valid date. Use YYYY-MM-DD.`);
   }
@@ -66,8 +70,8 @@ export function atTime(dateStr, timeStr) {
 // Whether the clocks change on this date.
 // Returns null on normal days, or e.g.
 // { type: "spring", from: "PST", to: "PDT", at: <the moment clocks change> }
-export function dstChange(dateStr) {
-  const start = toDate(dateStr);
+export function dstChange(dateStr, zone = ZONE) {
+  const start = toDate(dateStr, zone);
   const end = start.plus({ days: 1 });
   if (start.offset === end.offset) return null;
 
@@ -104,8 +108,8 @@ export function formatTime(dt) {
 }
 
 // "Thursday, November 5, 2026"
-export function formatDate(dt) {
-  return dt.setZone(ZONE).toFormat("cccc, LLLL d, yyyy");
+export function formatDate(dt, zone = ZONE) {
+  return dt.setZone(zone).toFormat("cccc, LLLL d, yyyy");
 }
 
 // 0 -> "12 AM", 15 -> "3 PM"
@@ -120,8 +124,8 @@ export function hourLabel(hour) {
 // Most days have 24 hours. When clocks spring forward the day has 23
 // (there is no 2 AM); when they fall back it has 25 (1 AM happens twice,
 // labeled "1 AM PDT" then "1 AM PST" so the two can be told apart).
-export function getHours(dateStr) {
-  const day = toDate(dateStr);
+export function getHours(dateStr, zone = ZONE) {
+  const day = toDate(dateStr, zone);
   const nextDay = day.plus({ days: 1 });
   const hours = [];
   for (let t = day; t < nextDay; t = t.plus({ hours: 1 })) {
@@ -139,18 +143,27 @@ export function getHours(dateStr) {
 // The current hour is marked with ◀ when the day is today.
 // fromHour/toHour (0-23) limit which hours are shown.
 // events and tasks (optional) are shown next to the hour they start or are due.
-export function dayToText(dateStr, fromHour = 0, toHour = 23, events = [], tasks = []) {
+// With a zone, pass events and tasks already changed to it (see toZone).
+export function dayToText(
+  dateStr,
+  fromHour = 0,
+  toHour = 23,
+  events = [],
+  tasks = [],
+  zone = ZONE
+) {
   if (fromHour > toHour) {
     throw new Error("The start hour must be before the end hour.");
   }
-  const day = toDate(dateStr);
-  const t = now();
+  const day = toDate(dateStr, zone);
+  const t = now(zone);
 
   // What's in one hour of the day, e.g. "15:00 Team meeting (Event 3)".
-  const itemsIn = (hour) =>
+  // isHere can leave some out, for an hour that happens twice.
+  const itemsIn = (hour, isHere = () => true) =>
     [
-      ...eventsInHour(events, dateStr, hour).map((e) => `${e.time} ${e.title} (Event ${e.id})`),
-      ...tasksInHour(tasks, dateStr, hour).map(
+      ...eventsInHour(events, dateStr, hour).filter(isHere).map((e) => `${e.time} ${e.title} (Event ${e.id})`),
+      ...tasksInHour(tasks, dateStr, hour).filter(isHere).map(
         (t) => `${t.time} ${t.done ? "✅" : "📝"} Task: ${t.title} (Task ${t.id}) [${priorityLabel(t)}]`
       ),
     ].join("; ");
@@ -158,11 +171,12 @@ export function dayToText(dateStr, fromHour = 0, toHour = 23, events = [], tasks
   // Build the rows. Daylight saving days need two extra rules:
   //  - spring forward: 2 AM doesn't exist, so show a row saying it was skipped
   //  - fall back: 1 AM happens twice; events/tasks go in the first one (PDT),
-  //    which is the one atTime() picks
+  //    which is the one atTime() picks. Ones changed to another zone have
+  //    their exact start time, so they go in whichever one is right.
   const rows = [];
   const shownHours = new Set();
   let prevHour = -1;
-  for (const slot of getHours(dateStr)) {
+  for (const slot of getHours(dateStr, zone)) {
     for (let h = prevHour + 1; h < slot.hour; h++) {
       if (h < fromHour || h > toHour) continue;
       const note = `(skipped: clocks spring forward to ${slot.label} ${slot.start.toFormat("ZZZZ")})`;
@@ -172,8 +186,10 @@ export function dayToText(dateStr, fromHour = 0, toHour = 23, events = [], tasks
     prevHour = slot.hour;
     if (slot.hour < fromHour || slot.hour > toHour) continue;
 
-    const isNow = t >= slot.start && t < slot.start.plus({ hours: 1 });
-    const here = shownHours.has(slot.hour) ? "" : itemsIn(slot.hour);
+    const inSlot = (time) => time >= slot.start && time < slot.start.plus({ hours: 1 });
+    const isNow = inSlot(t);
+    const isFirst = !shownHours.has(slot.hour);
+    const here = itemsIn(slot.hour, (item) => (item.startsAt ? inSlot(item.startsAt) : isFirst));
     shownHours.add(slot.hour);
     rows.push({ label: slot.label, text: here, mark: isNow ? "  ◀ now" : "" });
   }
@@ -183,16 +199,18 @@ export function dayToText(dateStr, fromHour = 0, toHour = 23, events = [], tasks
     (r) => `${r.label.padStart(width)} |${r.text ? " " + r.text : ""}${r.mark ?? ""}`
   );
 
-  return `**${formatDate(day)}** (${zoneNote(dateStr)})\n\`\`\`\n${lines.join("\n")}\n\`\`\``;
+  return `**${formatDate(day, zone)}** (${zoneNote(dateStr, zone)})\n\`\`\`\n${lines.join("\n")}\n\`\`\``;
 }
 
 // "PST", or on a daylight saving day something like
 // "PST → PDT, clocks spring forward at 2 AM"
-function zoneNote(dateStr) {
-  const change = dstChange(dateStr);
-  if (!change) return toDate(dateStr).toFormat("ZZZZ");
+function zoneNote(dateStr, zone) {
+  const change = dstChange(dateStr, zone);
+  if (!change) return toDate(dateStr, zone).toFormat("ZZZZ");
   const verb = change.type === "spring" ? "spring forward" : "fall back";
-  return `${change.from} → ${change.to}, clocks ${verb} at 2 AM`;
+  // Not every zone changes at 2 AM (the UK springs forward at 1 AM)
+  const hour = change.at.minus({ hours: 1 }).hour + 1;
+  return `${change.from} → ${change.to}, clocks ${verb} at ${hourLabel(hour)}`;
 }
 
 // ---------- Months ----------
@@ -220,10 +238,11 @@ export function getMonthGrid(year, month) {
 
 // A month as text, ready to send in a Discord message.
 // Today's date is marked with *. Days with an event are marked with •.
-// events (optional) is the list of saved events.
-export function monthToText(year, month, events = []) {
-  const first = DateTime.fromObject({ year, month, day: 1 }, { zone: ZONE });
-  const t = now();
+// events (optional) is the list of events, already changed to the zone if
+// there is one (see toZone).
+export function monthToText(year, month, events = [], zone = ZONE) {
+  const first = DateTime.fromObject({ year, month, day: 1 }, { zone });
+  const t = now(zone);
   const isThisMonth = t.year === year && t.month === month;
 
   const lines = [" Su  Mo  Tu  We  Th  Fr  Sa"];
@@ -242,7 +261,24 @@ export function monthToText(year, month, events = []) {
     );
   }
   const key = events.length ? "\n* = today   • = has an event" : "";
-  return `**${first.toFormat("LLLL yyyy")}** (Pacific time)\n\`\`\`\n${lines.join("\n")}${key}\n\`\`\``;
+  return `**${first.toFormat("LLLL yyyy")}** (${zoneLabel(zone)})\n\`\`\`\n${lines.join("\n")}${key}\n\`\`\``;
+}
+
+// ---------- Time zones ----------
+
+// Events and tasks are saved in Pacific time. This returns a copy with the
+// date and time in another zone, which can land on a different day:
+// 10 PM Pacific on Nov 5 is 1 AM Eastern on Nov 6.
+// dateKey is "date" for events and "due" for tasks.
+export function toZone(item, dateKey, zone = ZONE) {
+  if (zone === ZONE) return item;
+  const startsAt = atTime(item[dateKey], item.time).setZone(zone);
+  return {
+    ...item,
+    [dateKey]: startsAt.toISODate(),
+    time: startsAt.toFormat("HH:mm"),
+    startsAt,
+  };
 }
 
 // ---------- Events ----------

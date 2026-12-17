@@ -10,6 +10,7 @@ A Discord bot that helps server members organize events, manage tasks, and keep 
 - View a specific day's schedule using `/day`, with its events and tasks in each hour.
 - Days with events are marked on the monthly calendar.
 - Displays dates and times in Pacific Time, switching between PST and PDT automatically.
+- Set your own time zone with `/timezone` to see `/calendar` and `/day` in it. Times you type are still Pacific.
 - Handles daylight saving time: the day clocks spring forward shows 23 hours (2 AM is skipped), and the day they fall back shows 25 (1 AM PDT and 1 AM PST).
 
 ### Events
@@ -55,6 +56,7 @@ The bot uses Discord slash commands. Type `/` in a server where the bot is insta
 |---|---|
 | `/calendar` | View a monthly calendar. |
 | `/day` | View a specific day's schedule. |
+| `/timezone` | Set the time zone `/calendar` and `/day` use for you. |
 | `/event add` | Create an event, optionally repeating. React ✅ 🤔 ❌ on the reply to RSVP. |
 | `/event list` | See upcoming events and their IDs. |
 | `/event who` | See who's going to an event. |

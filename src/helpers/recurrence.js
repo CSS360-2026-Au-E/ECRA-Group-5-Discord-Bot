@@ -8,7 +8,7 @@
 // here when the calendar is shown, so nothing extra is saved.
 
 import { DateTime } from "luxon";
-import { isValidDate } from "./calendar";
+import { isValidDate, toZone } from "./calendar";
 
 // The repeat choices, shown in Discord as "Repeat: Every week" etc.
 export const REPEAT_OPTIONS = {
@@ -80,6 +80,17 @@ export function expandEvents(events, fromDate, toDate) {
     }
   }
   return result;
+}
+
+// Every event that happens between two dates in the user's time zone, with its
+// date and time in that zone. Looks one extra day each way in Pacific time,
+// because changing the zone can move an event to the day before or after.
+export function expandEventsInZone(events, fromDate, toDate, zone) {
+  const dayBefore = day(fromDate).minus({ days: 1 }).toISODate();
+  const dayAfter = day(toDate).plus({ days: 1 }).toISODate();
+  return expandEvents(events, dayBefore, dayAfter)
+    .map((e) => toZone(e, "date", zone))
+    .filter((e) => e.date >= fromDate && e.date <= toDate);
 }
 
 // The first date on or after fromDate that the event happens,
