@@ -3,6 +3,7 @@ import { dayCommand } from "./dayCommand";
 import { eventCommand } from "./eventCommand";
 import { taskCommand } from "./taskCommand";
 import { reminderCommand } from "./reminderCommand";
+import { timezoneCommand } from "./timezoneCommand";
 
 export const commands = [
   calendarCommand,
@@ -10,4 +11,5 @@ export const commands = [
   eventCommand,
   taskCommand,
   reminderCommand,
+  timezoneCommand,
 ];

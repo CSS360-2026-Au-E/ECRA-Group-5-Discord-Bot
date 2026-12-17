@@ -2,7 +2,8 @@ import { SlashCommandBuilder } from "discord.js";
 import * as cal from "./calendar";
 import { getCalendarEvents } from "./calendarStore";
 import { getTasks } from "./taskStore";
-import { expandEvents } from "./recurrence";
+import { expandEventsInZone } from "./recurrence";
+import { getUserZone } from "./timeZoneStore";
 
 // /day                         -> today's hours
 // /day date:2026-11-05         -> that day's hours
@@ -10,7 +11,7 @@ import { expandEvents } from "./recurrence";
 export const dayCommand = {
   data: new SlashCommandBuilder()
     .setName("day")
-    .setDescription("Show a day's hour slots (Pacific time)")
+    .setDescription("Show a day's hour slots (in your time zone)")
     .addStringOption((o) =>
       o.setName("date").setDescription("Date as YYYY-MM-DD (default: today)")
     )
@@ -30,12 +31,14 @@ export const dayCommand = {
     ),
 
   async execute(interaction) {
-    const date = interaction.options.getString("date") ?? cal.today();
+    const zone = getUserZone(interaction.user.id);
+    const date = interaction.options.getString("date") ?? cal.today(zone);
     const from = interaction.options.getInteger("from") ?? 0;
     const to = interaction.options.getInteger("to") ?? 23;
 
     // Repeating events become one copy for this date
-    const events = expandEvents(getCalendarEvents(interaction.guildId), date, date);
-    await interaction.reply(cal.dayToText(date, from, to, events, getTasks(interaction.guildId)));
+    const events = expandEventsInZone(getCalendarEvents(interaction.guildId), date, date, zone);
+    const tasks = getTasks(interaction.guildId).map((t) => cal.toZone(t, "due", zone));
+    await interaction.reply(cal.dayToText(date, from, to, events, tasks, zone));
   },
 };

@@ -283,9 +283,9 @@ describe("Smoke test: core bot features", function () {
 
   // ---------- Startup ----------
 
-  it("defines all five slash commands with valid Discord definitions", () => {
+  it("defines all six slash commands with valid Discord definitions", () => {
     const names = commands.map((c) => c.data.toJSON().name);
-    expect(names).to.have.members(["calendar", "day", "event", "task", "reminder"]);
+    expect(names).to.have.members(["calendar", "day", "event", "task", "reminder", "timezone"]);
   });
 
   // ---------- Calendar ----------
