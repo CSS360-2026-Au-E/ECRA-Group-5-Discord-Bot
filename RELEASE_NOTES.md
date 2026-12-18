@@ -1,5 +1,46 @@
 # Release Notes
 
+## v2.1 (December 17, 2026)
+
+The third sprint: pop-up forms, your own time zone, event end times with overlap warnings, and pages for long lists.
+
+### New features
+
+**Calendar**
+- `/timezone` lets each user pick their time zone. `/calendar` and `/day` then show events and tasks in that zone, on the right date even when the zone changes the day, with daylight saving following that zone's rules. Users who haven't picked one still see Pacific time. (#86, #91)
+
+**Events**
+- `/event form` adds or edits an event with a pop-up form, filled in with the event's details when editing. (#78, #89)
+- Events can have an end time, like 14:00–17:00. Events without one last an hour. (#84, #92)
+- When a new event overlaps another one, the bot warns you privately and asks whether to add it anyway. Editing an event into an overlap saves the change and shows a warning. (#84, #92)
+
+**Tasks**
+- `/task form` adds or edits a task with a pop-up form, including a priority dropdown and a member picker for assignees. (#79, #90)
+- `/task list` shows 10 tasks per page with Previous and Next buttons. (#77, #87)
+
+**Reminders**
+- `/reminder add` lets you pick the task or event from a dropdown (or enter its ID), then set the date and time in a pop-up form. (#80, #81, #88)
+- `/reminder delete` lets you pick the reminder from a dropdown. (#88)
+- `/reminder list` shows 10 reminders per page with Previous and Next buttons. (#77, #87)
+
+### Changes
+- Removed the leftover MemeBot starter code: the welcome message for new members and the `MEME_URL` and `CHANNEL_NAME` settings. Only `TOKEN` is needed now. (#76, #88)
+- Updated discord.js from 14.5.0 to 14.28.1. (#88)
+
+### Development
+- New tests for the event and task forms, list pages, overlap checks, and time zones: 149 tests in all. (#87, #89, #90, #91, #92)
+- README and SBOM updated for v2.1; the SBOM was regenerated with syft. (#93)
+
+### Known issues
+- Times typed for events, tasks, and reminders are still Pacific time, even after picking another zone with `/timezone`.
+- `/event form` has no room for an end time, so events added with it last the default hour.
+- The fuzzer still finds that `/event add` accepts a blank title, can reply with more than Discord's 2,000-character limit when given very long text, and can echo `@everyone` or `@here` from a title or location.
+- An RSVP on a repeating event covers the whole series, not a single date.
+- A single date of a repeating event can't be deleted on its own.
+
+### Contributors
+Zad, Ilakshi, Hakan, Sarah, and Cam (ECRA Group 5).
+
 ## v2.0 (November 29, 2026)
 
 The first full release of the Calendar and Tasks bot: events, tasks, reminders, and the calendar views, built on top of the v1.0 starter bot.
