@@ -1,5 +1,8 @@
+import { randomUUID } from "crypto";
 import {
   ActionRowBuilder,
+  ButtonBuilder,
+  ButtonStyle,
   ModalBuilder,
   SlashCommandBuilder,
   TextInputBuilder,
@@ -17,12 +20,15 @@ import { canChangeEvent, noPermissionReply } from "./permissions";
 import { skipRemindersFor } from "../reminders/reminderStore";
 import { REPEAT_OPTIONS, nextOccurrence, repeatLabel } from "./recurrence";
 import { RSVP_EMOJIS, RSVP_HINT, RSVP_LABELS, rsvpCounts, rsvpLists } from "./rsvp";
+import { conflictLines, endTimeError, findConflicts, timeRange } from "./conflicts";
 
 // The repeat choices for /event add, and for /event edit (which can also stop repeating)
 const repeatChoices = Object.entries(REPEAT_OPTIONS).map(([value, name]) => ({ name, value }));
 
 // /event add title:Team meeting date:2026-10-30 time:15:00 location:Room 204 description:Sprint planning
 // /event add title:Standup date:2026-12-01 time:09:00 repeat:weekly until:2027-03-15
+// /event add title:Workshop date:2026-12-03 time:14:00 end:17:00   -> blocks off 2:00-5:00 PM
+// /event edit id:3 end:none        -> back to the default length (1 hour)
 // /event edit id:3 time:16:00 location:Library
 // /event edit id:3 repeat:none     -> stop repeating
 // /event delete id:3
@@ -47,6 +53,9 @@ export const eventCommand = {
         )
         .addStringOption((o) =>
           o.setName("time").setDescription("Time as HH:MM (24-hour, Pacific), e.g. 15:00").setRequired(true)
+        )
+        .addStringOption((o) =>
+          o.setName("end").setDescription("End time as HH:MM, same day (optional, default: 1 hour)")
         )
         .addStringOption((o) =>
           o.setName("location").setDescription("Where it happens, e.g. Room 204 (optional)")
@@ -74,6 +83,9 @@ export const eventCommand = {
         .addStringOption((o) => o.setName("title").setDescription("New title"))
         .addStringOption((o) => o.setName("date").setDescription("New date as YYYY-MM-DD"))
         .addStringOption((o) => o.setName("time").setDescription("New time as HH:MM (24-hour, Pacific)"))
+        .addStringOption((o) =>
+          o.setName("end").setDescription('New end time as HH:MM, or "none" for the default (1 hour)')
+        )
         .addStringOption((o) => o.setName("location").setDescription("New location"))
         .addStringOption((o) => o.setName("description").setDescription("New description"))
         .addStringOption((o) =>
@@ -170,18 +182,33 @@ async function handleAdd(interaction) {
     return interaction.reply({ content: skipped, ephemeral: true });
   }
 
+  // Check the end time is a real time after the start (issue #84)
+  const endText = optionalText(interaction, "end");
+  const endTime = endText === undefined ? null : cal.normalizeTime(endText);
+  if (endText !== undefined && !endTime) {
+    return interaction.reply({
+      content: "That is not a valid end time. Use 24-hour HH:MM, e.g. 17:00.",
+      ephemeral: true,
+    });
+  }
+  const endError = endTimeError(time, endTime);
+  if (endError) {
+    return interaction.reply({ content: endError, ephemeral: true });
+  }
+
   // Check the repeat settings make sense
   const repeatError = checkRepeat(date, repeat, until);
   if (repeatError) {
     return interaction.reply({ content: repeatError, ephemeral: true });
   }
 
-  // Save the event
-  const saved = addCalendarEvent({
+  // Save the event, or first ask if it overlaps another one
+  return addOrAskAboutConflicts(interaction, {
     guildId: interaction.guildId,
     title,
     date,
     time,
+    endTime,
     location,
     description,
     repeat,
@@ -189,18 +216,129 @@ async function handleAdd(interaction) {
     createdBy: interaction.user.username,
     createdById: interaction.user.id,
   });
+}
 
-  // Confirm it was added, then react ✅ 🤔 ❌ so people can RSVP
-  await interaction.reply(`📅 **Event added!**\n${eventDetails(saved)}\n${RSVP_HINT}`);
-  await addRsvpReactions(interaction, saved);
+// ---------------------------------------------------------------------------
+// Overlapping events (issue #84)
+// ---------------------------------------------------------------------------
+
+// Events waiting for "Add anyway" or "Cancel", by a random token saved in the
+// buttons. Kept in memory only: after a restart the buttons just say expired.
+const pendingEvents = new Map();
+export const PENDING_MINUTES = 15;
+
+// The buttons under an overlap warning.
+function conflictButtons(token) {
+  return new ActionRowBuilder().addComponents(
+    new ButtonBuilder()
+      .setCustomId(`eventconflict:add:${token}`)
+      .setLabel("Add anyway")
+      .setStyle(ButtonStyle.Primary),
+    new ButtonBuilder()
+      .setCustomId(`eventconflict:cancel:${token}`)
+      .setLabel("Cancel")
+      .setStyle(ButtonStyle.Secondary)
+  );
+}
+
+// Saves a new event and posts "Event added!" if it overlaps nothing.
+// Otherwise nothing is saved yet: only the creator sees a warning listing
+// the overlapping events, with "Add anyway" and "Cancel" buttons.
+async function addOrAskAboutConflicts(interaction, data) {
+  const conflicts = findConflicts(data, getCalendarEvents(data.guildId));
+  if (conflicts.length === 0) {
+    const saved = addCalendarEvent(data);
+    await interaction.reply({ content: addedMessage(saved), allowedMentions: { parse: [] } });
+    await addRsvpReactions(interaction, saved);
+    return;
+  }
+
+  // Forget warnings nobody answered
+  const now = Date.now();
+  for (const [token, pending] of pendingEvents) {
+    if (pending.expires < now) pendingEvents.delete(token);
+  }
+  const token = randomUUID();
+  pendingEvents.set(token, {
+    data,
+    userId: interaction.user.id,
+    expires: now + PENDING_MINUTES * 60 * 1000,
+  });
+
+  return interaction.reply({
+    content:
+      `⚠️ **${data.title}** (${data.date}, ${timeRange(data)}) overlaps with:\n` +
+      `${conflictLines(conflicts)}\nAdd it anyway?`,
+    components: [conflictButtons(token)],
+    ephemeral: true,
+    allowedMentions: { parse: [] },
+  });
+}
+
+// Runs when someone presses "Add anyway" or "Cancel" under an overlap warning.
+export async function handleEventConflictButton(interaction) {
+  const [, action, token] = String(interaction.customId).split(":");
+  const pending = pendingEvents.get(token);
+
+  if (!pending || pending.expires < Date.now()) {
+    pendingEvents.delete(token);
+    return interaction.update({
+      content: "⌛ This warning expired, so nothing was saved. Add the event again.",
+      components: [],
+    });
+  }
+  if (pending.userId !== interaction.user.id) {
+    return interaction.reply({
+      content: "Only the person adding this event can answer.",
+      ephemeral: true,
+    });
+  }
+  pendingEvents.delete(token);
+
+  if (action !== "add") {
+    return interaction.update({
+      content: `❌ Cancelled. **${pending.data.title}** was not added.`,
+      components: [],
+      allowedMentions: { parse: [] },
+    });
+  }
+
+  const saved = addCalendarEvent(pending.data);
+  await interaction.update({
+    content: `✅ Added **${saved.title}** even though it overlaps.`,
+    components: [],
+    allowedMentions: { parse: [] },
+  });
+  // Post "Event added!" for everyone, like a normal /event add
+  const message = await interaction.followUp({
+    content: addedMessage(saved),
+    allowedMentions: { parse: [] },
+  });
+  await addRsvpReactions(interaction, saved, message);
+}
+
+// A warning line for /event edit and the edit form when the changed event
+// now overlaps others, or "" when it doesn't.
+function overlapWarning(event) {
+  const conflicts = findConflicts(event, getCalendarEvents(event.guildId), { ignoreId: event.id });
+  return conflicts.length === 0
+    ? ""
+    : `\n⚠️ **Heads up:** this event now overlaps with:\n${conflictLines(conflicts)}`;
+}
+
+// The "Event added!" message
+function addedMessage(event) {
+  return `📅 **Event added!**\n${eventDetails(event)}\n${RSVP_HINT}`;
 }
 
 // React to the "Event added!" message with ✅ 🤔 ❌ and remember which
 // message it was, so reactions on it count as RSVPs for this event.
-async function addRsvpReactions(interaction, event) {
-  if (typeof interaction.fetchReply !== "function") return;
+// Pass the message when it isn't the interaction's own reply (a follow-up).
+async function addRsvpReactions(interaction, event, sentMessage) {
+  if (!sentMessage && typeof interaction.fetchReply !== "function") return;
   try {
-    const message = await interaction.fetchReply();
+    const message = sentMessage ?? (await interaction.fetchReply());
+    if (!message || typeof message.react !== "function") return;
     updateCalendarEvent(event.id, { messageId: message.id, channelId: message.channelId });
     for (const emoji of Object.keys(RSVP_EMOJIS)) {
       await message.react(emoji);
@@ -258,6 +396,32 @@ async function handleEdit(interaction) {
     }
   }
 
+  // End time: "none" goes back to the default length (issue #84)
+  const endText = optionalText(interaction, "end");
+  if (endText !== undefined) {
+    if (endText.toLowerCase() === "none") {
+      changes.endTime = null;
+    } else {
+      const endTime = cal.normalizeTime(endText);
+      if (!endTime) {
+        return interaction.reply({
+          content: "That is not a valid end time. Use 24-hour HH:MM, e.g. 17:00.",
+          ephemeral: true,
+        });
+      }
+      changes.endTime = endTime;
+    }
+  }
+  if (changes.time !== undefined || changes.endTime !== undefined) {
+    const endError = endTimeError(
+      changes.time ?? event.time,
+      changes.endTime !== undefined ? changes.endTime : event.endTime ?? null
+    );
+    if (endError) {
+      return interaction.reply({ content: endError, ephemeral: true });
+    }
+  }
+
   // Repeat settings: "none" turns repeating off (repeat) or repeats forever (until)
   const repeatText = interaction.options.getString("repeat");
   if (repeatText) changes.repeat = repeatText === "none" ? null : repeatText;
@@ -284,9 +448,9 @@ async function handleEdit(interaction) {
   changes.description = optionalText(interaction, "description");
 
   // Turning repeat off also clears until, but only list what the user asked to change
-  const changedFields = Object.keys(changes).filter(
-    (key) => changes[key] !== undefined && !(key === "until" && untilText === undefined)
-  );
+  const changedFields = Object.keys(changes)
+    .filter((key) => changes[key] !== undefined && !(key === "until" && untilText === undefined))
+    .map((key) => (key === "endTime" ? "end" : key));
   if (changedFields.length === 0) {
     return interaction.reply({
       content: "Nothing to change. Fill in at least one option besides the ID.",
@@ -295,9 +459,13 @@ async function handleEdit(interaction) {
   }
 
   const updated = updateCalendarEvent(id, changes);
-  return interaction.reply(
-    `✏️ **Event updated!** Changed: ${changedFields.join(", ")}\n${eventDetails(updated)}`
-  );
+  // The edit is saved either way; a new overlap only adds a warning (issue #84)
+  return interaction.reply({
+    content:
+      `✏️ **Event updated!** Changed: ${changedFields.join(", ")}\n${eventDetails(updated)}` +
+      overlapWarning(updated),
+    allowedMentions: { parse: [] },
+  });
 }
 
 // /event delete
@@ -336,7 +504,7 @@ async function handleList(interaction) {
   const lines = upcoming.slice(0, 15).map((e) => {
     const day = cal.toDate(e.date).toFormat("ccc, LLL d");
     const repeats = e.repeat ? ` · 🔁 ${repeatLabel(e)}` : "";
-    return `**ID ${e.id}** · ${day} at ${e.time} · ${e.title}${repeats}`;
+    return `**ID ${e.id}** · ${day} · ${timeRange(e)} · ${e.title}${repeats}`;
   });
   const more = upcoming.length > 15 ? `\n…and ${upcoming.length - 15} more` : "";
   return interaction.reply(`📅 **Upcoming events**\n${lines.join("\n")}${more}`);
@@ -377,7 +545,7 @@ function eventDetails(event) {
   const lines = [
     `**Title:** ${event.title}`,
     `**Date:** ${event.date}`,
-    `**Time:** ${event.time}`,
+    `**Time:** ${timeRange(event)}${event.endTime ? "" : " (default 1 hour)"}`,
   ];
   if (event.repeat) lines.push(`**Repeats:** ${repeatLabel(event)}`);
   if (event.location) lines.push(`**Location:** ${event.location}`);
@@ -545,20 +713,16 @@ export async function handleEventFormSubmit(interaction) {
     const repeatError = checkRepeat(values.date, repeatChoice, repeatChoice ? untilChoice : null);
     if (repeatError) return privately(repeatError);
 
-    const saved = addCalendarEvent({
+    // The form has no room for an end time, so it lasts the default hour
+    return addOrAskAboutConflicts(interaction, {
       guildId: interaction.guildId,
       ...values,
+      endTime: null,
       repeat: repeatChoice,
       until: repeatChoice ? untilChoice : null,
       createdBy: interaction.user.username,
       createdById: interaction.user.id,
     });
-    await interaction.reply({
-      content: `📅 **Event added!**\n${eventDetails(saved)}\n${RSVP_HINT}`,
-      allowedMentions: { parse: [] },
-    });
-    await addRsvpReactions(interaction, saved);
-    return;
   }
 
   // Editing an event: check again, in case it was deleted while the form was open
@@ -569,6 +733,8 @@ export async function handleEventFormSubmit(interaction) {
   }
 
   const changes = { ...values };
+  // A saved end time that is no longer after the new start goes back to the default
+  if (event.endTime && endTimeError(values.time, event.endTime)) changes.endTime = null;
   if (form.repeat !== null) changes.repeat = repeatChoice;
   if (form.until !== null) changes.until = untilChoice;
   const finalRepeat = changes.repeat !== undefined ? changes.repeat : event.repeat ?? null;
@@ -589,7 +755,9 @@ export async function handleEventFormSubmit(interaction) {
 
   const updated = updateCalendarEvent(event.id, changes);
   return interaction.reply({
-    content: `✏️ **Event updated!** Changed: ${changedFields.join(", ")}\n${eventDetails(updated)}`,
+    content:
+      `✏️ **Event updated!** Changed: ${changedFields.join(", ")}\n${eventDetails(updated)}` +
+      overlapWarning(updated),
     allowedMentions: { parse: [] },
   });
 }
