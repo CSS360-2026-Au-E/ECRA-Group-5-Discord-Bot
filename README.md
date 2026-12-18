@@ -16,6 +16,7 @@ A Discord bot that helps server members organize events, manage tasks, and keep 
 ### Events
 - Add events with a title, date, and time.
 - Include optional locations and descriptions.
+- Add or edit an event with a pop-up form using `/event form`.
 - Give an event an end time to block off a range, like 2:00–5:00 PM. Events without one last an hour.
 - If a new event overlaps another one, the bot warns you privately and asks whether to add it anyway. Editing an event into an overlap saves the change and shows a warning.
 - Make an event repeat every day, every week, every 2 weeks, every month, or every year (for birthdays and holidays), with an optional end date.
@@ -31,16 +32,17 @@ A Discord bot that helps server members organize events, manage tasks, and keep 
 - Create tasks with a title, due date, and time.
 - Assign tasks to one or more Discord users.
 - Give tasks a priority: High, Medium, or Low.
-- See the tasks assigned to you with `/task list`.
+- See the tasks assigned to you with `/task list`, 10 per page with Previous and Next buttons.
 - Edit existing tasks and manage assignees.
+- Add or edit a task with a pop-up form using `/task form`.
 - Mark tasks as complete.
 - Reopen completed tasks.
 - Only the task's creator, its assignees, or a moderator can change it.
 - Each task has a unique ID.
 
 ### Reminders
-- Create reminders for existing tasks and events.
-- See your pending reminders with `/reminder list`.
+- Create reminders for existing tasks and events: pick the task or event from a dropdown (or enter its ID), then set the date and time in a pop-up form.
+- See your pending reminders with `/reminder list`, 10 per page with Previous and Next buttons.
 - Cancel one of your reminders with `/reminder delete`.
 - Receive reminders through Discord direct messages.
 - Reminders are checked automatically by the bot.
@@ -63,12 +65,14 @@ The bot uses Discord slash commands. Type `/` in a server where the bot is insta
 | `/event list` | See upcoming events and their IDs. |
 | `/event who` | See who's going to an event. |
 | `/event edit` | Edit an existing event, including how it repeats. |
+| `/event form` | Add or edit an event with a pop-up form. |
 | `/event delete` | Delete an event. |
 | `/task add` | Create and assign a task. |
 | `/task list` | See the tasks assigned to you. |
 | `/task edit` | Edit a task and manage its assignees. |
+| `/task form` | Add or edit a task with a pop-up form. |
 | `/task complete` | Complete or reopen a task. |
-| `/reminder add` | Create a reminder for a task or event. |
+| `/reminder add` | Create a reminder for a task or event, chosen from a dropdown. |
 | `/reminder list` | See your pending reminders and their IDs. |
 | `/reminder delete` | Cancel one of your reminders. |
 
@@ -94,6 +98,14 @@ The bot needs the **Add Reactions** permission for RSVPs. **Manage Messages** is
 
 - `npm test` runs the unit and smoke tests.
 - `npm run fuzz` runs the fast-check fuzzer on the calendar and `/event add`.
+
+## Software bill of materials
+
+`sbom.spdx.json` (SPDX) and `sbom.cyclonedx.json` (CycloneDX) list every package the bot uses. They were generated with [syft](https://github.com/anchore/syft). To regenerate them after changing packages, run `npm ci` and then:
+
+```
+syft dir:. --exclude ./.git --exclude ./build --exclude ./data -o spdx-json=sbom.spdx.json -o cyclonedx-json=sbom.cyclonedx.json
+```
 
 ## Release notes
 
