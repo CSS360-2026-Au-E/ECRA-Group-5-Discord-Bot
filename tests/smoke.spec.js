@@ -912,21 +912,22 @@ describe("Smoke test: core bot features", function () {
   });
 
   it("never reuses the ID of a deleted event (#41)", async () => {
-    const add = async (title) => {
-      await run("event", "add", { title, date: futureDate, time: "10:00" });
+    // Different times, so no event overlaps another (#84)
+    const add = async (title, time) => {
+      await run("event", "add", { title, date: futureDate, time });
       return readJson("events.json").find((e) => e.title === title).id;
     };
 
     // Event 1 was deleted above, so a new event must not get ID 1 again.
-    const first = await add("ID test A");
-    const second = await add("ID test B");
+    const first = await add("ID test A", "10:00");
+    const second = await add("ID test B", "12:00");
 
     expect(first).to.equal(2);
     expect(second).to.equal(3);
 
     // Delete the newest event, then add another: it gets a new ID, not 3.
     await run("event", "delete", { id: second });
-    expect(await add("ID test C")).to.equal(4);
+    expect(await add("ID test C", "14:00")).to.equal(4);
   });
 
   it("cancels an event's pending reminders when the event is deleted (#41)", async () => {
@@ -948,7 +949,7 @@ describe("Smoke test: core bot features", function () {
     await run("event", "add", {
       title: "ID test D",
       date: futureDate,
-      time: "10:00",
+      time: "16:00", // a free time, so no overlap warning (#84)
     });
 
     expect(readJson("events.json").find((e) => e.title === "ID test D").id).to.not.equal(eventId);

@@ -16,6 +16,8 @@ A Discord bot that helps server members organize events, manage tasks, and keep 
 ### Events
 - Add events with a title, date, and time.
 - Include optional locations and descriptions.
+- Give an event an end time to block off a range, like 2:00–5:00 PM. Events without one last an hour.
+- If a new event overlaps another one, the bot warns you privately and asks whether to add it anyway. Editing an event into an overlap saves the change and shows a warning.
 - Make an event repeat every day, every week, every 2 weeks, every month, or every year (for birthdays and holidays), with an optional end date.
 - RSVP by reacting ✅ (going), 🤔 (maybe), or ❌ (can't make it) on the bot's "Event added!" message, and see who's coming with `/event who`.
 - See upcoming events with `/event list`.
@@ -57,7 +59,7 @@ The bot uses Discord slash commands. Type `/` in a server where the bot is insta
 | `/calendar` | View a monthly calendar. |
 | `/day` | View a specific day's schedule. |
 | `/timezone` | Set the time zone `/calendar` and `/day` use for you. |
-| `/event add` | Create an event, optionally repeating. React ✅ 🤔 ❌ on the reply to RSVP. |
+| `/event add` | Create an event, optionally repeating or with an end time. Warns about overlaps. React ✅ 🤔 ❌ on the reply to RSVP. |
 | `/event list` | See upcoming events and their IDs. |
 | `/event who` | See who's going to an event. |
 | `/event edit` | Edit an existing event, including how it repeats. |
@@ -76,6 +78,7 @@ Examples:
 ```
 /event add title:Standup date:2026-12-07 time:09:00 repeat:Every week until:2027-03-01
 /event add title:Mom's birthday date:2026-12-12 time:00:00 repeat:Every year
+/event add title:Workshop date:2026-12-10 time:14:00 end:17:00
 /event who id:3
 ```
 

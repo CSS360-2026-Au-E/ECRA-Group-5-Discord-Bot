@@ -31,13 +31,16 @@ export function saveCalendarEvents(events) {
 // when left out. See recurrence.js for how repeat and until work.
 // createdBy is the creator's username (for display). createdById is their
 // Discord user ID, which never changes, so permission checks use it.
-export function addCalendarEvent({ guildId, title, date, time, location, description, repeat, until, createdBy, createdById }) {  const events = getCalendarEvents();
+// endTime ("HH:MM") is optional too; without it the event lasts an hour (issue #84).
+export function addCalendarEvent({ guildId, title, date, time, endTime, location, description, repeat, until, createdBy, createdById }) {
+  const events = getCalendarEvents();
   const newEvent = {
     id: nextId("events", events),
     guildId: guildId ?? null,
     title,
     date,
     time,
+    endTime: endTime ?? null,
     location: location ?? null,
     description: description ?? null,
     repeat: repeat ?? null,
